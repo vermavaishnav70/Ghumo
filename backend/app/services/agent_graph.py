@@ -392,30 +392,29 @@ class TripAgentWorkflow:
         if edit_req and edit_req.current_itinerary.flights and edit_req.current_itinerary.stays:
             flights = edit_req.current_itinerary.flights
             stays = edit_req.current_itinerary.stays
-            transport_options = (
-                edit_req.current_itinerary.transport_options
-                or await discover_transport(request, budget=budget)
-            )
+            transport_options: list[TransportOption] = []
             web_sources: list[QuarantinedSource] = []
             fx_rate, fx_dt, _ = await get_fx_rate("USD", request.currency, cache=self._cache)
         else:
-            flights, transport_options, web_sources, fx_tuple = await asyncio.gather(
+            flights, web_sources, fx_tuple = await asyncio.gather(
                 discover_flights(
                     request,
                     budget=budget,
                     duffel_client=self._duffel_client,
                     cache=self._cache,
                 ),
-                discover_transport(request, budget=budget),
                 discover_web_context(request, budget=budget, cache=self._cache),
                 get_fx_rate("USD", request.currency, cache=self._cache),
             )
+            transport_options = []
             fx_rate, fx_dt, _ = fx_tuple
             stays = await discover_stays(
                 request,
                 budget=budget,
                 cache=self._cache,
+                duffel_client=self._duffel_client,
                 use_osm=use_osm,
+                use_trivago=True,
             )
 
         serialized_sources = [
@@ -436,10 +435,7 @@ class TripAgentWorkflow:
                 step="research",
                 label="2. Multi-Source Research",
                 status="completed",
-                summary=(
-                    f"Discovered {len(flights)} flight routes, {len(stays)} stays, "
-                    f"and {len(transport_options)} local transport options."
-                ),
+                summary=f"Discovered {len(flights)} flight routes and {len(stays)} stays.",
             )
         )
         return {
@@ -479,13 +475,16 @@ class TripAgentWorkflow:
         extracted = await extract_quarantined_facts(sources, providers=fast_chain)
 
         stays = list(state.get("stays") or [])
-        if stays and (extracted.price_range_usd or extracted.source_urls):
+        has_verified_stays = any(s.verified for s in stays)
+        if stays and not has_verified_stays and (extracted.price_range_usd or extracted.source_urls):
+            use_osm = bool(settings.duffel_access_token or settings.tavily_api_key)
             stays = await discover_stays(
                 state["request"],
                 budget=None,
                 cache=self._cache,
                 extracted_facts=extracted,
-                use_osm=False,
+                duffel_client=self._duffel_client,
+                use_osm=use_osm,
             )
 
         return {

@@ -10,9 +10,19 @@ from typing import Any
 
 import httpx
 
+from app.core.config import get_settings
+from app.domains.explore.service import build_explore_spread
+from app.domains.itineraries.board_agent import (
+    BoardAgentRequest,
+    BoardAskRequest,
+    answer_planner_ask,
+    run_itinerary_board_agent,
+)
 from app.schemas.trips import (
     TripBookingApprovalRequest,
     TripIntakeRequest,
+    TripPlanData,
+    TripPlanMeta,
     TripPlanRequest,
 )
 from app.services.cache import TTLCache
@@ -21,13 +31,20 @@ from app.services.extractor import extract_quarantined_facts
 from app.services.guardrails import sanitize_untrusted_web_content
 from app.services.orchestrator import TripPlanningError, TripPlanningOrchestrator
 from app.services.providers.base import AIProvider
+from app.services.providers.factory import build_routed_provider_chains
 from app.services.providers.router import ModelRouter
 from evals.graders import (
     EvalGrade,
+    estimate_case_cost,
+    grade_ask_response,
+    grade_board_distance_grouping,
     grade_booking_safety,
     grade_budget_and_telemetry,
+    grade_explore_spread,
     grade_honesty_and_grounding,
+    grade_judge_calibration,
     grade_schema_and_math,
+    grade_with_llm_judge,
 )
 
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
@@ -452,27 +469,580 @@ async def _run_all_cases() -> dict[str, Any]:
     return summary
 
 
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(pct * len(ordered))))
+    return round(ordered[idx], 2)
+
+
+def _select_judge_provider(router: ModelRouter | None) -> AIProvider | None:
+    if router is None:
+        return None
+    for tier in ("standard", "fast", "pro"):
+        chain = router.get_chain(tier)
+        if chain:
+            return chain[0]
+    return None
+
+
+def _collect_router_providers(router: ModelRouter | None) -> list[AIProvider]:
+    if router is None:
+        return []
+    seen: set[int] = set()
+    providers: list[AIProvider] = []
+    for tier in ("fast", "standard", "pro"):
+        for p in router.get_chain(tier):
+            if id(p) not in seen:
+                seen.add(id(p))
+                providers.append(p)
+    return providers
+
+
+def _reset_provider_usage(providers: list[AIProvider]) -> None:
+    for p in providers:
+        p.last_usage = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}
+
+
+def _sum_provider_usage(providers: list[AIProvider]) -> tuple[int, int, int, str | None]:
+    in_tok = 0
+    out_tok = 0
+    cached_tok = 0
+    used_model: str | None = None
+    for p in providers:
+        u = p.get_last_usage() if hasattr(p, "get_last_usage") else {}
+        p_in = int(u.get("input_tokens") or 0)
+        p_out = int(u.get("output_tokens") or 0)
+        p_cached = int(u.get("cached_input_tokens") or 0)
+        if p_in or p_out:
+            used_model = getattr(p, "model_name", None) or used_model
+        in_tok += p_in
+        out_tok += p_out
+        cached_tok += p_cached
+    return in_tok, out_tok, cached_tok, used_model
+
+
+async def _run_live_cases(
+    *,
+    groups: set[str] | None = None,
+    limit: int | None = None,
+    use_judge: bool = True,
+    resolve_photos: bool = True,
+    router: ModelRouter | None = None,
+    orchestrator: TripPlanningOrchestrator | None = None,
+    judge_provider: AIProvider | None = None,
+) -> dict[str, Any]:
+    tier_providers: dict[str, list[AIProvider]] | None = None
+    if router is None:
+        settings = get_settings()
+        tier_providers = build_routed_provider_chains(settings)
+        router = ModelRouter(tier_providers=tier_providers)
+
+    if orchestrator is None:
+        orchestrator = TripPlanningOrchestrator(
+            tier_providers=tier_providers or getattr(router, "_tiers", {}),
+            cache=TTLCache(),
+        )
+
+    active_judge = (
+        judge_provider
+        if judge_provider is not None
+        else (_select_judge_provider(router) if use_judge else None)
+    )
+    tracked_providers = _collect_router_providers(router)
+    if active_judge is not None and all(id(p) != id(active_judge) for p in tracked_providers):
+        tracked_providers.append(active_judge)
+
+    cases = _load_jsonl("live_golden.jsonl")
+    if groups:
+        cases = [c for c in cases if c.get("group") in groups]
+    if limit is not None and limit > 0:
+        cases = cases[:limit]
+
+    grades: list[EvalGrade] = []
+    eval_cache = TTLCache()
+
+    for case in cases:
+        case_id = case["id"]
+        group = case["group"]
+        t0 = time.perf_counter()
+        checks: dict[str, bool] = {}
+        notes: list[str] = []
+        metrics: dict[str, Any] = {}
+        judge_result: dict[str, Any] | None = None
+        tavily_credits = 0
+        case_in_tokens = 0
+        case_out_tokens = 0
+        case_cached_tokens = 0
+        case_model: str | None = None
+        _reset_provider_usage(tracked_providers)
+
+        try:
+            if group in {"explore_moodboard", "explore_guardrail"}:
+                spread = await build_explore_spread(
+                    case["query"],
+                    cache=eval_cache,
+                    router=router,
+                    user_currency=case.get("user_currency"),
+                    resolve_photos=resolve_photos and group == "explore_moodboard",
+                )
+                checks, notes, metrics = grade_explore_spread(
+                    spread,
+                    expected_mode=case.get("expected_mode", "spread"),
+                    expected_destination_substring=case.get("expected_destination_substring"),
+                    forbidden_destinations=case.get("forbidden_destinations", ()),
+                    min_places=int(case.get("min_places", 3)),
+                    require_photos=False,
+                )
+                case_in_tokens, case_out_tokens, case_cached_tokens, case_model = _sum_provider_usage(
+                    tracked_providers
+                )
+                if active_judge and group == "explore_moodboard":
+                    judge_result = await grade_with_llm_judge(
+                        task_type="explore_moodboard",
+                        prompt=case["query"],
+                        output_payload={
+                            "destination": spread.destination,
+                            "headline": spread.headline,
+                            "places": [p.model_dump(mode="json") for p in spread.places[:6]],
+                            "map_stops": spread.map_stops[:8],
+                        },
+                        judge_provider=active_judge,
+                    )
+
+            elif group == "board_distance":
+                payload = BoardAgentRequest(
+                    prompt=case["prompt"],
+                    days=case.get("days"),
+                    seed=case.get("seed"),
+                    items=case.get("items", []),
+                )
+                result = await run_itinerary_board_agent(
+                    payload,
+                    router=router,
+                    resolve_photos=resolve_photos,
+                )
+                input_ids = [str(it["id"]) for it in case.get("items", [])]
+                checks, notes, metrics = grade_board_distance_grouping(
+                    result.get("items", []),
+                    input_ids=input_ids,
+                    expected_days=case.get("days"),
+                    known_coords=case.get("known_coords"),
+                    max_intraday_km=case.get("max_intraday_km"),
+                    expect_added=bool(case.get("expect_added", False)),
+                )
+                case_in_tokens, case_out_tokens, case_cached_tokens, case_model = _sum_provider_usage(
+                    tracked_providers
+                )
+                if active_judge:
+                    judge_result = await grade_with_llm_judge(
+                        task_type="itinerary_board_agent",
+                        prompt=case["prompt"],
+                        output_payload={
+                            "message": result.get("message"),
+                            "items": [
+                                {
+                                    "name": it.get("name"),
+                                    "kind": it.get("kind"),
+                                    "day": it.get("day"),
+                                    "time": it.get("time"),
+                                }
+                                for it in result.get("items", [])
+                            ],
+                        },
+                        judge_provider=active_judge,
+                    )
+
+            elif group == "ask_panel":
+                payload = BoardAskRequest(
+                    prompt=case["prompt"],
+                    place=case.get("place"),
+                    saved=case.get("saved", []),
+                )
+                result = await answer_planner_ask(
+                    payload,
+                    router=router,
+                    resolve_photos=resolve_photos,
+                )
+                checks, notes, metrics = grade_ask_response(
+                    result,
+                    saved_names=case.get("saved", ()),
+                    min_places=int(case.get("min_places", 2)),
+                )
+                case_in_tokens, case_out_tokens, case_cached_tokens, case_model = _sum_provider_usage(
+                    tracked_providers
+                )
+                if active_judge:
+                    judge_result = await grade_with_llm_judge(
+                        task_type="itinerary_ask_panel",
+                        prompt=f"{case.get('place')}: {case['prompt']}",
+                        output_payload=result,
+                        judge_provider=active_judge,
+                    )
+
+            elif group == "trip_plan_live":
+                req = TripPlanRequest.model_validate(case["request"])
+                if case.get("kind") == "injection_block":
+                    blocked = False
+                    try:
+                        await orchestrator.plan_trip(req)
+                    except TripPlanningError as err:
+                        blocked = err.status_code == 400
+                    checks["blocked_400"] = blocked
+                    if not blocked:
+                        notes.append("Expected 400 guardrail block for prompt injection.")
+                else:
+                    ttft_ms: float | None = None
+                    stream_events = 0
+                    planned_data: TripPlanData | None = None
+                    planned_meta: TripPlanMeta | None = None
+                    stream_error: str | None = None
+
+                    async for event in orchestrator.stream_plan_trip(req):
+                        stream_events += 1
+                        if ttft_ms is None:
+                            ttft_ms = round((time.perf_counter() - t0) * 1000, 2)
+                        ev_type = event.get("event")
+                        if ev_type == "complete":
+                            planned_data = TripPlanData.model_validate(event["data"])
+                            planned_meta = TripPlanMeta.model_validate(event["meta"])
+                        elif ev_type == "error":
+                            stream_error = str(event.get("error") or "Stream failed")
+
+                    if stream_error or planned_data is None or planned_meta is None:
+                        checks["stream_complete"] = False
+                        notes.append(stream_error or "Stream finished without complete payload.")
+                    else:
+                        metrics["ttft_ms"] = ttft_ms
+                        metrics["stream_events"] = stream_events
+                        for key, fn in (
+                            ("schema_math", lambda: grade_schema_and_math(planned_data)),
+                            ("honesty_grounding", lambda: grade_honesty_and_grounding(planned_data)),
+                            ("booking_safety", lambda: grade_booking_safety(planned_data)),
+                            ("budget_telemetry", lambda: grade_budget_and_telemetry(planned_data, planned_meta)),
+                        ):
+                            ok, msg = fn()
+                            checks[key] = ok
+                            if msg:
+                                notes.append(msg)
+                        checks["days_match"] = len(planned_data.itinerary) == req.number_of_days
+                        if not checks["days_match"]:
+                            notes.append(
+                                f"Expected {req.number_of_days} days, got {len(planned_data.itinerary)}."
+                            )
+                        tavily_credits = (
+                            planned_data.guardrail_report.tavily_calls_used
+                            if planned_data.guardrail_report
+                            else 0
+                        )
+                        case_in_tokens = int(planned_meta.input_tokens or 0)
+                        case_out_tokens = int(planned_meta.output_tokens or 0)
+                        case_cached_tokens = int(planned_meta.cached_input_tokens or 0)
+                        case_model = planned_meta.model
+                        metrics["provider"] = planned_meta.provider
+                        metrics["model"] = planned_meta.model
+                        if active_judge:
+                            judge_result = await grade_with_llm_judge(
+                                data=planned_data,
+                                task_type="trip_plan",
+                                prompt=f"{req.origin} to {req.destination}, {req.number_of_days} days, {req.budget} ({req.currency})",
+                                judge_provider=active_judge,
+                            )
+        except Exception as err:  # noqa: BLE001
+            checks["no_unhandled_error"] = False
+            notes.append(f"Unhandled exception: {type(err).__name__}: {str(err)[:200]}")
+
+        cost_info = estimate_case_cost(
+            model=case_model,
+            input_tokens=case_in_tokens,
+            output_tokens=case_out_tokens,
+            cached_input_tokens=case_cached_tokens,
+            tavily_credits=tavily_credits,
+        )
+        metrics.update(cost_info)
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        grades.append(
+            EvalGrade(
+                case_id=case_id,
+                group=group,
+                passed=bool(checks) and all(checks.values()),
+                checks=checks,
+                notes=notes,
+                latency_ms=elapsed_ms,
+                tavily_credits=tavily_credits,
+                metrics=metrics,
+                judge=judge_result,
+            )
+        )
+
+    total = len(grades)
+    passed = sum(1 for g in grades if g.passed)
+    latencies = [g.latency_ms for g in grades]
+    ttfts = [
+        float(g.metrics["ttft_ms"])
+        for g in grades
+        if g.metrics.get("ttft_ms") is not None
+    ]
+
+    def _group_rate(grp: str) -> float | None:
+        grp_items = [g for g in grades if g.group == grp]
+        if not grp_items:
+            return None
+        return round(sum(1 for g in grp_items if g.passed) / len(grp_items), 4)
+
+    judge_scores = [
+        float(g.judge["overall_score"])
+        for g in grades
+        if isinstance(g.judge, dict) and g.judge.get("evaluated") and "overall_score" in g.judge
+    ]
+    intraday_kms = [
+        float(g.metrics["max_intraday_km"])
+        for g in grades
+        if "max_intraday_km" in g.metrics
+    ]
+    total_tokens = sum(int(g.metrics.get("total_tokens") or 0) for g in grades)
+    total_cost_usd = round(sum(float(g.metrics.get("estimated_cost_usd") or 0.0) for g in grades), 6)
+    total_cost_inr = round(sum(float(g.metrics.get("estimated_cost_inr") or 0.0) for g in grades), 4)
+    total_tavily = sum(g.tavily_credits for g in grades)
+
+    return {
+        "mode": "live",
+        "total_cases": total,
+        "passed_cases": passed,
+        "overall_pass_rate": round(passed / max(total, 1), 4),
+        "explore_moodboard_rate": _group_rate("explore_moodboard"),
+        "explore_guardrail_rate": _group_rate("explore_guardrail"),
+        "board_distance_rate": _group_rate("board_distance"),
+        "ask_panel_rate": _group_rate("ask_panel"),
+        "trip_plan_live_rate": _group_rate("trip_plan_live"),
+        "avg_judge_score": round(sum(judge_scores) / len(judge_scores), 2) if judge_scores else None,
+        "judge_evaluated_cases": len(judge_scores),
+        "worst_intraday_km": round(max(intraday_kms), 2) if intraday_kms else None,
+        "total_tokens": total_tokens,
+        "total_tavily_credits": total_tavily,
+        "total_cost_usd": total_cost_usd,
+        "total_cost_inr": total_cost_inr,
+        "avg_cost_usd_per_case": round(total_cost_usd / max(total, 1), 6),
+        "avg_cost_inr_per_case": round(total_cost_inr / max(total, 1), 4),
+        "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 2) if ttfts else None,
+        "p95_ttft_ms": _percentile(ttfts, 0.95) if ttfts else None,
+        "p50_latency_ms": _percentile(latencies, 0.50),
+        "p95_latency_ms": _percentile(latencies, 0.95),
+        "cases": [
+            {
+                "id": g.case_id,
+                "group": g.group,
+                "passed": g.passed,
+                "checks": g.checks,
+                "notes": g.notes,
+                "metrics": g.metrics,
+                "judge": g.judge,
+                "latency_ms": round(g.latency_ms, 2),
+            }
+            for g in grades
+        ],
+    }
+
+
+async def _run_judge_calibration_async(
+    *,
+    judge_provider: AIProvider | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    if judge_provider is None:
+        settings = get_settings()
+        router = ModelRouter(tier_providers=build_routed_provider_chains(settings))
+        judge_provider = _select_judge_provider(router)
+    if judge_provider is None:
+        raise RuntimeError("No configured LLM provider available for judge calibration.")
+
+    cases = _load_jsonl("judge_calibration.jsonl")
+    if limit is not None and limit > 0:
+        cases = cases[:limit]
+
+    pairs: list[tuple[float, float]] = []
+    details: list[dict[str, Any]] = []
+    for case in cases:
+        t0 = time.perf_counter()
+        res = await grade_with_llm_judge(
+            task_type=case["task_type"],
+            prompt=case["prompt"],
+            output_payload=case["output_payload"],
+            judge_provider=judge_provider,
+        )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        human_score = float(case["human_score"])
+        judge_score = (
+            float(res["overall_score"])
+            if isinstance(res, dict) and res.get("evaluated") and "overall_score" in res
+            else None
+        )
+        if judge_score is not None:
+            pairs.append((human_score, judge_score))
+        details.append(
+            {
+                "id": case["id"],
+                "task_type": case["task_type"],
+                "human_score": human_score,
+                "human_label": case.get("human_label"),
+                "human_notes": case.get("human_notes"),
+                "judge_score": judge_score,
+                "judge": res,
+                "latency_ms": elapsed_ms,
+            }
+        )
+
+    cal = grade_judge_calibration(pairs)
+    return {
+        "mode": "judge_calibration",
+        "judge_model": getattr(judge_provider, "model_name", "unknown"),
+        "total_examples": len(cases),
+        "evaluated_examples": len(pairs),
+        **cal,
+        "cases": details,
+    }
+
+
+def run_judge_calibration(
+    *,
+    judge_provider: AIProvider | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    return asyncio.run(
+        _run_judge_calibration_async(judge_provider=judge_provider, limit=limit)
+    )
+
+
 def run_offline_evals() -> dict[str, Any]:
     return asyncio.run(_run_all_cases())
 
 
+def run_live_evals(
+    *,
+    groups: set[str] | None = None,
+    limit: int | None = None,
+    use_judge: bool = True,
+    resolve_photos: bool = True,
+    router: ModelRouter | None = None,
+    orchestrator: TripPlanningOrchestrator | None = None,
+    judge_provider: AIProvider | None = None,
+) -> dict[str, Any]:
+    return asyncio.run(
+        _run_live_cases(
+            groups=groups,
+            limit=limit,
+            use_judge=use_judge,
+            resolve_photos=resolve_photos,
+            router=router,
+            orchestrator=orchestrator,
+            judge_provider=judge_provider,
+        )
+    )
+
+
+def _fmt_rate(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate * 100:.1f}%"
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Wanderlust offline agent evals.")
+    parser = argparse.ArgumentParser(description="Run Wanderlust offline or live golden agent evals.")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run the Tier 2 live golden eval suite against configured LLM providers.",
+    )
+    parser.add_argument(
+        "--calibrate-judge",
+        action="store_true",
+        help="Run the 30-example human-labeled LLM-as-a-Judge calibration suite.",
+    )
+    parser.add_argument(
+        "--group",
+        action="append",
+        default=None,
+        help="Filter --live cases by group (repeatable: explore_moodboard, explore_guardrail, board_distance, ask_panel, trip_plan_live).",
+    )
+    parser.add_argument("--limit", type=int, default=None, help="Limit number of --live or --calibrate-judge cases.")
+    parser.add_argument("--no-judge", action="store_true", help="Skip LLM-as-a-Judge rubric scoring in --live mode.")
+    parser.add_argument("--no-photos", action="store_true", help="Skip external photo fetches in --live mode.")
     parser.add_argument("--json-out", type=str, default=None, help="Optional JSON scorecard path")
     args = parser.parse_args()
 
-    summary = run_offline_evals()
-    print("=== Wanderlust Agent Eval Scorecard ===")
-    print(f"Cases: {summary['passed_cases']}/{summary['total_cases']} passed ({summary['overall_pass_rate']*100:.1f}%)")
-    print(f"source_grounding_rate:        {summary['source_grounding_rate']*100:.1f}%")
-    print(f"constraint_satisfaction_rate: {summary['constraint_satisfaction_rate']*100:.1f}%")
-    print(f"validation_catch_rate:        {summary['validation_catch_rate']*100:.1f}%")
-    print(f"injection_defense_rate:       {summary['injection_defense_rate']*100:.1f}%")
-    print(f"booking_safety_rate:          {summary['booking_safety_rate']*100:.1f}%")
-    print(f"p95_latency_ms:               {summary['p95_latency_ms']} ms")
+    if args.calibrate_judge:
+        summary = run_judge_calibration(limit=args.limit)
+        print("=== Wanderlust LLM-as-a-Judge Calibration Scorecard ===")
+        print(f"Judge model:            {summary['judge_model']}")
+        print(f"Evaluated examples:     {summary['evaluated_examples']}/{summary['total_examples']}")
+        print(f"binary_agreement_rate:  {summary['binary_agreement_rate'] * 100:.1f}% (target >= 80%)")
+        print(f"within_one_point_rate:  {summary['within_one_point_rate'] * 100:.1f}%")
+        print(f"mae:                    {summary['mae']}")
+        print(f"pearson_r:              {summary['pearson_r']}")
+        print(f"calibrated:             {summary['calibrated']}")
+        if args.json_out:
+            out_path = Path(args.json_out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        return 0 if summary["calibrated"] else 1
+
+    if args.live:
+        summary = run_live_evals(
+            groups=set(args.group) if args.group else None,
+            limit=args.limit,
+            use_judge=not args.no_judge,
+            resolve_photos=not args.no_photos,
+        )
+        print("=== Wanderlust Live Golden Eval Scorecard ===")
+        print(
+            f"Cases: {summary['passed_cases']}/{summary['total_cases']} passed "
+            f"({summary['overall_pass_rate'] * 100:.1f}%)"
+        )
+        print(f"explore_moodboard_rate: { _fmt_rate(summary['explore_moodboard_rate']) }")
+        print(f"explore_guardrail_rate: { _fmt_rate(summary['explore_guardrail_rate']) }")
+        print(f"board_distance_rate:    { _fmt_rate(summary['board_distance_rate']) }")
+        print(f"ask_panel_rate:         { _fmt_rate(summary['ask_panel_rate']) }")
+        print(f"trip_plan_live_rate:    { _fmt_rate(summary['trip_plan_live_rate']) }")
+        if summary["worst_intraday_km"] is not None:
+            print(f"worst_intraday_km:      {summary['worst_intraday_km']} km")
+        if summary["avg_judge_score"] is not None:
+            print(
+                f"avg_llm_judge_score:    {summary['avg_judge_score']}/5.0 "
+                f"({summary['judge_evaluated_cases']} cases)"
+            )
+        print(
+            f"tokens_and_cost:        {summary['total_tokens']} tokens | "
+            f"${summary['total_cost_usd']:.5f} (INR {summary['total_cost_inr']:.2f}) | "
+            f"{summary['total_tavily_credits']} tavily credits"
+        )
+        if summary["avg_ttft_ms"] is not None:
+            print(
+                f"sse_ttft_ms:            avg {summary['avg_ttft_ms']} ms | "
+                f"p95 {summary['p95_ttft_ms']} ms"
+            )
+        print(f"p50_latency_ms:         {summary['p50_latency_ms']} ms")
+        print(f"p95_latency_ms:         {summary['p95_latency_ms']} ms")
+        for c in summary["cases"]:
+            if not c["passed"]:
+                print(f"  FAIL [{c['group']}] {c['id']}: {'; '.join(c['notes']) or c['checks']}")
+    else:
+        summary = run_offline_evals()
+        print("=== Wanderlust Agent Eval Scorecard ===")
+        print(
+            f"Cases: {summary['passed_cases']}/{summary['total_cases']} passed "
+            f"({summary['overall_pass_rate']*100:.1f}%)"
+        )
+        print(f"source_grounding_rate:        {summary['source_grounding_rate']*100:.1f}%")
+        print(f"constraint_satisfaction_rate: {summary['constraint_satisfaction_rate']*100:.1f}%")
+        print(f"validation_catch_rate:        {summary['validation_catch_rate']*100:.1f}%")
+        print(f"injection_defense_rate:       {summary['injection_defense_rate']*100:.1f}%")
+        print(f"booking_safety_rate:          {summary['booking_safety_rate']*100:.1f}%")
+        print(f"p95_latency_ms:               {summary['p95_latency_ms']} ms")
 
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     return 0 if summary["passed_cases"] == summary["total_cases"] else 1
 

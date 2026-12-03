@@ -389,6 +389,8 @@ TRUSTED_BOOKING_DOMAINS: frozenset[str] = frozenset(
         "kayak.com",
         "www.booking.com",
         "booking.com",
+        "www.trivago.com",
+        "trivago.com",
         "www.rome2rio.com",
         "rome2rio.com",
         "duffel.com",

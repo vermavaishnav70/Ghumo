@@ -111,12 +111,13 @@ def test_langgraph_workflow_populates_candidates_validation_and_checkpoints() ->
     assert len(data.itinerary) == 2
     assert len(data.flights) == 3
     assert len(data.stays) == 3
-    assert len(data.transport_options) == 3
+    assert len(data.transport_options) == 0
     assert data.cost_breakdown is not None
+    assert data.cost_breakdown.transport_total == 0
     assert data.cost_breakdown.estimated_total > 0
     assert data.cost_breakdown.travelers == 2
     assert data.validation_report is not None
-    assert len(data.validation_report.items) >= 3
+    assert len(data.validation_report.items) >= 2
     assert len(data.validation_report.exclusions) >= 3
     assert data.booking_state is not None
     assert data.booking_state.status == "awaiting_approval"
@@ -193,5 +194,5 @@ def test_select_options_and_approve_booking_endpoints() -> None:
     assert approved_data["booking_state"]["status"] == "approved_ready_to_book"
     assert approved_data["booking_state"]["approved_by_user"] is True
     assert "NOT charged" in approved_data["booking_state"]["limitation_notice"]
-    assert len(approved_data["booking_state"]["booking_links"]) == 3
+    assert len(approved_data["booking_state"]["booking_links"]) == 2
 

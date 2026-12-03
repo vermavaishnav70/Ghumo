@@ -9,10 +9,12 @@ from langchain_core.tools import tool
 from app.core.config import get_settings
 from app.services.cache import TTL_TAVILY, TTLCache, make_cache_key
 from app.services.duffel_client import DuffelClient
+from app.services.trivago_mcp import search_trivago_stays
 from app.services.external_tools import (
     discover_osm_places,
     get_fx_rate,
     infer_destination_currency,
+    lookup_place_currency,
     resolve_trip_currency,
 )
 from app.services.extractor import ExtractedWebFacts
@@ -337,51 +339,146 @@ async def discover_flights(
     ]
 
 
+_LOW_COST_STAY_CURRENCIES = frozenset(
+    {"INR", "THB", "VND", "IDR", "LKR", "NPR", "PHP", "MYR", "PKR", "BDT"}
+)
+_MID_LOW_COST_STAY_CURRENCIES = frozenset(
+    {"TRY", "EGP", "MAD", "MXN", "BRL", "COP", "PEN", "PLN", "HUF", "CZK", "ZAR"}
+)
+_MID_COST_STAY_CURRENCIES = frozenset(
+    {"JPY", "KRW", "TWD", "CNY", "HKD", "SGD", "AED", "EUR", "NZD"}
+)
+
+
+def _destination_stay_cost_multiplier(destination: str) -> float:
+    """Scale baseline Western hotel nightly estimates to realistic regional price tiers."""
+    dest_currency = lookup_place_currency(destination)
+    if dest_currency in _LOW_COST_STAY_CURRENCIES:
+        return 0.35
+    if dest_currency in _MID_LOW_COST_STAY_CURRENCIES:
+        return 0.60
+    if dest_currency in _MID_COST_STAY_CURRENCIES:
+        return 0.85
+    return 1.0
+
+
+def _build_booking_com_url(
+    query: str,
+    check_in: str,
+    check_out: str,
+    travelers: int,
+    rooms: int,
+) -> str:
+    return (
+        f"https://www.booking.com/searchresults.html"
+        f"?ss={quote_plus(query)}&checkin={check_in}&checkout={check_out}"
+        f"&group_adults={travelers}&no_rooms={rooms}"
+    )
+
+
+def _build_google_hotels_url(query: str, check_in: str, check_out: str) -> str:
+    return (
+        f"https://www.google.com/travel/search"
+        f"?q={quote_plus(f'{query} {check_in} to {check_out}')}"
+    )
+
+
 async def discover_stays(
     request: TripPlanRequest,
     *,
     budget: ToolCallBudget | None = None,
     cache: TTLCache | None = None,
     extracted_facts: ExtractedWebFacts | None = None,
+    duffel_client: DuffelClient | None = None,
     use_osm: bool = False,
+    use_trivago: bool = False,
 ) -> list[StayOption]:
     if budget is not None:
         budget.assert_tool_allowed("research", "discover_stays")
         budget.consume_tool_call("discover_stays")
 
+    settings = get_settings()
     destination = request.destination.strip()
     nights = max(request.number_of_days, 1)
+    travelers = max(request.travelers, 1)
+    rooms = max(1, (travelers + 1) // 2)
+    check_in_date = (
+        request.trip_start
+        if request.trip_start
+        else (date.today() + timedelta(days=21))
+    )
+    check_out_date = check_in_date + timedelta(days=nights)
+    check_in_str = check_in_date.isoformat()
+    check_out_str = check_out_date.isoformat()
     now = datetime.now(tz=timezone.utc)
     seed = _stable_offset(f"stay:{destination}:{request.itinerary_type}:{request.budget}", 70)
 
     osm_hotels = []
+    osm_lat: float | None = None
+    osm_lon: float | None = None
     if use_osm:
         if budget is not None:
             budget.assert_tool_allowed("research", "overpass_places")
             budget.consume_tool_call("overpass_places")
         osm_places = await discover_osm_places(destination, cache=cache)
+        for p in osm_places:
+            if osm_lat is None and p.lat is not None and p.lon is not None:
+                osm_lat, osm_lon = p.lat, p.lon
         osm_hotels = [
             p
             for p in osm_places
             if p.category in {"hotel", "hostel", "guest_house", "apartment"}
         ]
 
+    # Primary live hotel source: Trivago hosted MCP server (no API key required)
+    if use_trivago or use_osm:
+        trivago_stays = await search_trivago_stays(
+            request,
+            latitude=osm_lat,
+            longitude=osm_lon,
+            cache=cache,
+        )
+        if trivago_stays:
+            return trivago_stays
+
+    active_duffel = duffel_client or (
+        DuffelClient(access_token=settings.duffel_access_token)
+        if settings.duffel_access_token
+        else None
+    )
+    if (
+        active_duffel is not None
+        and active_duffel.is_configured
+        and osm_lat is not None
+        and osm_lon is not None
+    ):
+        duffel_stays = await active_duffel.search_stays(
+            request,
+            latitude=osm_lat,
+            longitude=osm_lon,
+            cache=cache,
+        )
+        if duffel_stays:
+            return duffel_stays
+
+    region_mult = _destination_stay_cost_multiplier(destination)
     nightly_map = {
         "Low": (58 + (seed % 20), 42 + (seed % 15), 76 + (seed % 20)),
         "Medium": (145 + (seed % 35), 110 + (seed % 25), 185 + (seed % 35)),
         "High": (340 + (seed % 80), 265 + (seed % 60), 450 + (seed % 90)),
     }
-    n_prime, n_value, n_lux = nightly_map[request.budget]
+    raw_prime, raw_value, raw_lux = nightly_map[request.budget]
+    n_prime = max(15, int(round(raw_prime * region_mult)))
+    n_value = max(12, int(round(raw_value * region_mult)))
+    n_lux = max(22, int(round(raw_lux * region_mult)))
 
     if extracted_facts and extracted_facts.price_range_usd:
         low_p, high_p = extracted_facts.price_range_usd
-        mid_p = max(25, (low_p + high_p) // 2)
+        mid_p = max(15, (low_p + high_p) // 2)
+        min_bound = max(12, int(round(n_value * 0.7)))
+        max_bound = max(min_bound + 10, int(round(n_lux * 1.15)))
         if request.budget == "Medium":
-            n_prime = mid_p
-
-    q_stay = quote_plus(f"{destination} {request.itinerary_type} hotels")
-    booking_url = f"https://www.booking.com/searchresults.html?ss={q_stay}"
-    google_hotels_url = f"https://www.google.com/travel/search?q={q_stay}"
+            n_prime = max(min_bound, min(mid_p, max_bound))
 
     ext_source_url = (
         extracted_facts.source_urls[0]
@@ -389,9 +486,9 @@ async def discover_stays(
         else None
     )
     note = (
-        "Estimated nightly range informed by quarantined web context & OpenStreetMap venue data; confirm live room availability on provider page."
+        "Region-calibrated nightly estimate informed by OpenStreetMap & web context; open Booking.com or Google Hotels to view live room rates."
         if (osm_hotels or ext_source_url)
-        else "Rate estimated from seasonal neighborhood averages; taxes, availability, and resort fees must be confirmed on provider page."
+        else "Region-calibrated nightly estimate; open Booking.com or Google Hotels to confirm live room rates, taxes, and availability."
     )
 
     prime_name = osm_hotels[0].name if len(osm_hotels) > 0 else f"The {destination} Atelier & Suites"
@@ -405,6 +502,14 @@ async def discover_stays(
     value_osm_id = osm_hotels[1].osm_id if len(osm_hotels) > 1 else None
     lux_name = osm_hotels[2].name if len(osm_hotels) > 2 else f"Grand {destination} Sanctuary & Spa"
     lux_osm_id = osm_hotels[2].osm_id if len(osm_hotels) > 2 else None
+
+    prime_query = f"{prime_name} {destination}" if prime_osm_id else f"{destination} {request.itinerary_type} hotels"
+    value_query = f"{value_name} {destination}" if value_osm_id else f"{destination} budget hotels"
+    lux_query = f"{lux_name} {destination}" if lux_osm_id else f"{destination} luxury resorts"
+
+    prime_booking_url = _build_booking_com_url(prime_query, check_in_str, check_out_str, travelers, rooms)
+    value_google_url = _build_google_hotels_url(value_query, check_in_str, check_out_str)
+    lux_booking_url = _build_booking_com_url(lux_query, check_in_str, check_out_str, travelers, rooms)
 
     return [
         StayOption(
@@ -421,8 +526,8 @@ async def discover_stays(
             amenities=["High-speed Wi-Fi", "Breakfast included", "24h Concierge", "Transit access (3 min walk)"],
             fit_score=96,
             fit_reason=f"Centrally located for {request.itinerary_type.lower()} stops with free 48h cancellation.",
-            source_name="OpenStreetMap + Booking.com Handoff" if prime_osm_id else "Booking.com Handoff Estimate",
-            booking_url=booking_url,
+            source_name="OpenStreetMap + Booking.com" if prime_osm_id else "Booking.com Handoff Estimate",
+            booking_url=prime_booking_url,
             source_url=ext_source_url,
             osm_id=prime_osm_id,
             verified=False,
@@ -445,8 +550,8 @@ async def discover_stays(
             amenities=["Kitchenette", "Self check-in", "Laundry", "Co-working lounge"],
             fit_score=91 if request.budget == "Low" else 85,
             fit_reason="Best per-night value near express transit lines with self-catering flexibility.",
-            source_name="OpenStreetMap + Google Hotels Handoff" if value_osm_id else "Google Hotels Handoff",
-            booking_url=google_hotels_url,
+            source_name="OpenStreetMap + Google Hotels" if value_osm_id else "Google Hotels Handoff",
+            booking_url=value_google_url,
             source_url=ext_source_url,
             osm_id=value_osm_id,
             verified=False,
@@ -469,8 +574,8 @@ async def discover_stays(
             amenities=["Spa & Pool", "Rooftop Dining", "Airport Shuttle", "Evening Lounge"],
             fit_score=94 if request.budget == "High" else 80,
             fit_reason="Top-rated guest experience with flexible 24h cancellation and wellness amenities.",
-            source_name="OpenStreetMap + Booking.com Handoff" if lux_osm_id else "Booking.com Handoff Estimate",
-            booking_url=booking_url,
+            source_name="OpenStreetMap + Booking.com" if lux_osm_id else "Booking.com Handoff Estimate",
+            booking_url=lux_booking_url,
             source_url=ext_source_url,
             osm_id=lux_osm_id,
             verified=False,
@@ -487,81 +592,8 @@ async def discover_transport(
     *,
     budget: ToolCallBudget | None = None,
 ) -> list[TransportOption]:
-    if budget is not None:
-        budget.assert_tool_allowed("research", "discover_transport")
-        budget.consume_tool_call("discover_transport")
-
-    destination = request.destination.strip()
-    days = max(request.number_of_days, 1)
-    travelers = max(request.travelers, 1)
-    now = datetime.now(tz=timezone.utc)
-    q_trans = quote_plus(f"{destination} local transport pass and airport transfer")
-    rome2rio_url = f"https://www.rome2rio.com/s/{quote_plus(destination)}"
-    transit_url = f"https://www.google.com/maps/search/{q_trans}"
-
-    pass_cost = (12 * days) * travelers
-    hybrid_cost = (24 * days) * travelers
-    private_cost = (68 * days) * max(1, (travelers + 1) // 2)
-
-    return [
-        TransportOption(
-            id="transport-transit-pass",
-            mode="Unlimited Metro / Rail + Airport Express Pass",
-            provider=f"{destination} Municipal Transit Authority",
-            route_summary=f"Airport express rail transfer + unlimited {days}-day city metro & bus pass",
-            duration="15–35 min between daily stops",
-            estimated_cost=pass_cost,
-            currency="USD",
-            cancellation_terms="Unused digital passes refundable prior to activation",
-            fit_score=93 if request.budget != "High" else 84,
-            fit_reason="Fastest way to bypass city traffic while keeping daily transit costs predictable.",
-            source_name="Rome2Rio Transit Estimate",
-            booking_url=rome2rio_url,
-            verified=False,
-            trust_level="ESTIMATED",
-            fetched_at=now,
-            verification_note="Estimated municipal transit tariff; confirm local pass fare on provider page.",
-            recommended=request.budget != "High",
-        ),
-        TransportOption(
-            id="transport-hybrid-rideshare",
-            mode="Transit Card + On-Demand Rideshare Bundle",
-            provider="City Transit + Uber / Grab / Local Taxi",
-            route_summary="Daytime rail/metro combined with door-to-door evening rideshares",
-            duration="10–25 min point-to-point",
-            estimated_cost=hybrid_cost,
-            currency="USD",
-            cancellation_terms="Pay-as-you-go; no upfront cancellation penalty",
-            fit_score=90,
-            fit_reason="Balances daytime transit efficiency with late-evening door-to-door comfort.",
-            source_name="Local Mobility Estimator",
-            booking_url=transit_url,
-            verified=False,
-            trust_level="ESTIMATED",
-            fetched_at=now,
-            verification_note="Dynamic surge pricing may vary during peak rush hours.",
-            recommended=False,
-        ),
-        TransportOption(
-            id="transport-private-chauffeur",
-            mode="Private Airport Meet & Greet + Daily Car Charter",
-            provider=f"{destination} Executive Transfers",
-            route_summary="Private terminal pickup + dedicated vehicle for daily itinerary stops",
-            duration="Door-to-door on your schedule",
-            estimated_cost=private_cost,
-            currency="USD",
-            cancellation_terms="Free cancellation up to 24 hours before pickup",
-            fit_score=95 if request.budget == "High" else 76,
-            fit_reason="Maximum convenience for groups, families, or high-comfort itineraries.",
-            source_name="Rome2Rio / Transfer Partners",
-            booking_url=rome2rio_url,
-            verified=False,
-            trust_level="HANDOFF",
-            fetched_at=now,
-            verification_note="Subject to vehicle class availability and overtime hourly rates.",
-            recommended=request.budget == "High",
-        ),
-    ]
+    """Static formula-based local transit estimates have been removed."""
+    return []
 
 
 @tool
@@ -943,9 +975,18 @@ def build_booking_state(
     steps = [
         f"1. Review and lock your flight ({selected_flight.airline if selected_flight else 'Selected flight'}) and verify passenger passport names match government ID.",
         f"2. Reserve accommodation ({selected_stay.name if selected_stay else 'Selected stay'}) and confirm the free cancellation deadline in your local timezone.",
-        f"3. Pre-book airport transfer / transit pass ({selected_transport.mode if selected_transport else 'Local transport'}) 48 hours prior to departure.",
-        "4. Save provider confirmation codes back into your Wanderlust trip notes once payment is confirmed on each provider's checkout page.",
     ]
+    if selected_transport:
+        steps.append(
+            f"3. Pre-book airport transfer / transit pass ({selected_transport.mode}) 48 hours prior to departure."
+        )
+        steps.append(
+            "4. Save provider confirmation codes back into your Wanderlust trip notes once payment is confirmed on each provider's checkout page."
+        )
+    else:
+        steps.append(
+            "3. Save provider confirmation codes back into your Wanderlust trip notes once payment is confirmed on each provider's checkout page."
+        )
 
     has_confirmed_test_order = bool(approved and provider_order_id and is_test_order)
     if has_confirmed_test_order:
