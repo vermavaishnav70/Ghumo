@@ -98,14 +98,15 @@ def get_planner_store() -> SupabasePlannerStore:
 def get_access_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> str:
-    if not credentials or credentials.scheme.lower() != "bearer":
+    token = (credentials.credentials or "").strip() if credentials else ""
+    if not credentials or credentials.scheme.lower() != "bearer" or not token or token.lower() in ("null", "undefined"):
         log_event(
             logger,
             "warning",
             "missing_bearer_token",
         )
         raise HTTPException(status_code=401, detail="Authentication required.")
-    return credentials.credentials
+    return token
 
 
 def get_current_user(

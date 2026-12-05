@@ -6,8 +6,11 @@ from pathlib import Path
 from dotenv import find_dotenv, load_dotenv
 
 _BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
+_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
 if _BACKEND_ENV.exists():
     load_dotenv(_BACKEND_ENV, override=False)
+if _ROOT_ENV.exists():
+    load_dotenv(_ROOT_ENV, override=False)
 load_dotenv(find_dotenv(usecwd=True), override=False)
 
 
@@ -40,6 +43,8 @@ class Settings:
     amadeus_client_id: str | None = None
     amadeus_client_secret: str | None = None
     duffel_access_token: str | None = None
+    unsplash_access_key: str = ""
+    pexels_api_key: str = ""
     checkpoint_db_path: str = ":memory:"
     cache_db_path: str | None = None
     upstash_redis_rest_url: str | None = None
@@ -85,13 +90,15 @@ def get_settings() -> Settings:
         gemini_pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-4-hydrogen"),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         groq_fast_model=os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-120b"),
-        supabase_url=os.getenv("SUPABASE_URL"),
-        supabase_anon_key=os.getenv("SUPABASE_ANON_KEY"),
+        supabase_url=(os.getenv("SUPABASE_URL") or os.getenv("VITE_SUPABASE_URL") or "").strip() or None,
+        supabase_anon_key=(os.getenv("SUPABASE_ANON_KEY") or os.getenv("VITE_SUPABASE_ANON_KEY") or "").strip() or None,
         tavily_api_key=os.getenv("TAVILY_API_KEY"),
         serpapi_api_key=os.getenv("SERPAPI_API_KEY"),
         amadeus_client_id=os.getenv("AMADEUS_CLIENT_ID"),
         amadeus_client_secret=os.getenv("AMADEUS_CLIENT_SECRET"),
         duffel_access_token=os.getenv("DUFFEL_ACCESS_TOKEN"),
+        unsplash_access_key=(os.getenv("UNSPLASH_ACCESS_KEY") or "").strip(),
+        pexels_api_key=(os.getenv("PEXELS_API_KEY") or "").strip(),
         checkpoint_db_path=os.getenv("CHECKPOINT_DB_PATH", ":memory:"),
         cache_db_path=os.getenv("CACHE_DB_PATH"),
         upstash_redis_rest_url=(os.getenv("UPSTASH_REDIS_REST_URL") or "").strip() or None,
