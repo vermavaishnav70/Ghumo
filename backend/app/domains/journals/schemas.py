@@ -19,6 +19,8 @@ class PlannerJournalUpsertRequest(BaseModel):
     messages: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
     trip_request: dict[str, Any] | None = None
     trip_data: dict[str, Any] | None = None
+    board_items: list[dict[str, Any]] = Field(default_factory=list, max_length=120)
+    dates: str | None = Field(default=None, max_length=120)
 
     @field_validator("title", mode="before")
     @classmethod
@@ -36,6 +38,8 @@ class PlannerJournalUpsertRequest(BaseModel):
                 "messages": self.messages,
                 "trip_request": self.trip_request,
                 "trip_data": self.trip_data,
+                "board_items": self.board_items,
+                "dates": self.dates,
             },
             default=str,
         ).encode("utf-8")
@@ -59,6 +63,8 @@ class PlannerJournalDetail(PlannerJournalSummary):
     messages: list[dict[str, Any]] = Field(default_factory=list)
     trip_request: dict[str, Any] | None = None
     trip_data: dict[str, Any] | None = None
+    board_items: list[dict[str, Any]] = Field(default_factory=list)
+    dates: str | None = None
 
 
 class PlannerJournalResponseEnvelope(BaseModel):

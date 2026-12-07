@@ -12,6 +12,7 @@ from app.dependencies import (
 )
 from app.schemas.auth import AuthenticatedUser
 from app.schemas.trips import (
+    ExtractedTripSpec,
     TripEditRequest,
     TripFeedbackRequest,
     TripFeedbackResponseEnvelope,
@@ -35,6 +36,56 @@ def _format_sse(event_name: str, payload: dict) -> str:
     return f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
 
 
+def _enrich_intake_with_board_context(payload: TripIntakeRequest) -> TripIntakeRequest:
+    if not (
+        payload.board_items
+        or payload.dates
+        or payload.explore_prompts
+        or payload.active_destination
+    ):
+        return payload
+
+    spec = (
+        payload.current_spec.model_copy(deep=True)
+        if payload.current_spec is not None
+        else ExtractedTripSpec()
+    )
+    if not spec.destination and payload.active_destination:
+        clean_dest = payload.active_destination.strip()[:100]
+        if clean_dest:
+            spec.destination = clean_dest
+
+    context_parts: list[str] = []
+    if payload.dates and payload.dates.strip():
+        context_parts.append(f"Preferred dates: {payload.dates.strip()[:100]}")
+    if payload.board_items:
+        names = [
+            str(item.get("name") or item.get("title") or "").strip()
+            for item in payload.board_items[:12]
+            if isinstance(item, dict)
+        ]
+        names = [n for n in names if n]
+        if names:
+            context_parts.append(f"Saved on itinerary board: {', '.join(names[:8])}")
+    if payload.explore_prompts:
+        prompts = [str(p).strip()[:80] for p in payload.explore_prompts[-4:] if str(p).strip()]
+        if prompts:
+            context_parts.append(f"Recently explored: {'; '.join(prompts)}")
+
+    enriched_prompt = payload.prompt
+    if context_parts:
+        suffix = " | ".join(context_parts)
+        candidate = f"{payload.prompt}\n[Moodboard context: {suffix}]"
+        enriched_prompt = candidate[:2000]
+
+    return payload.model_copy(
+        update={
+            "prompt": enriched_prompt,
+            "current_spec": spec,
+        }
+    )
+
+
 @router.post("/intake", response_model=TripIntakeResponseEnvelope)
 async def analyze_trip_intake(
     payload: TripIntakeRequest,
@@ -42,7 +93,8 @@ async def analyze_trip_intake(
     orchestrator: TripPlanningOrchestrator = Depends(get_orchestrator),
 ) -> TripIntakeResponseEnvelope | JSONResponse:
     try:
-        data = await orchestrator.analyze_intake(payload)
+        enriched_payload = _enrich_intake_with_board_context(payload)
+        data = await orchestrator.analyze_intake(enriched_payload)
         return TripIntakeResponseEnvelope(
             success=True,
             data=data,

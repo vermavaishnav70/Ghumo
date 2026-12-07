@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 import ipaddress
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -409,6 +409,10 @@ class TripIntakeRequest(BaseModel):
     current_spec: ExtractedTripSpec | None = None
     answers: dict[str, str | int] = Field(default_factory=dict)
     user_currency: str | None = Field(default=None, max_length=10)
+    board_items: list[dict[str, Any]] | None = Field(default=None, max_length=120)
+    dates: str | None = Field(default=None, max_length=120)
+    explore_prompts: list[str] | None = Field(default=None, max_length=20)
+    active_destination: str | None = Field(default=None, max_length=120)
 
     @field_validator("prompt", mode="before")
     @classmethod
@@ -516,6 +520,9 @@ class ExplorePlaceCard(BaseModel):
     estimated_price: str | None = Field(default=None, max_length=60)
     trust_level: TrustLevel = "ESTIMATED"
     provider_url: str | None = Field(default=None, max_length=400)
+    subject: str | None = Field(default=None, max_length=180)
+    highlight: str | None = Field(default=None, max_length=180)
+    photo_url: str | None = Field(default=None, max_length=800)
 
     @field_validator("provider_url", mode="before")
     @classmethod
@@ -546,6 +553,8 @@ class ExploreRequest(BaseModel):
 
     query: str = Field(min_length=2, max_length=600)
     user_currency: str | None = Field(default=None, max_length=10)
+    chat_context: list[str] | None = Field(default=None, max_length=20)
+    dates: str | None = Field(default=None, max_length=120)
 
     @field_validator("query", mode="before")
     @classmethod
@@ -578,6 +587,12 @@ class ExploreSpreadData(BaseModel):
     follow_ups: list[str] = Field(default_factory=list, max_length=6)
     suggested_trip_request: TripPlanRequest
     guardrail_notes: list[str] = Field(default_factory=list, max_length=6)
+    hero_photo_url: str | None = Field(default=None, max_length=800)
+    hero_note: str | None = Field(default=None, max_length=240)
+    map_stops: list[str] = Field(default_factory=list, max_length=12)
+    date_windows: list[dict[str, Any]] = Field(default_factory=list, max_length=6)
+    response_mode: Literal["spread", "general_answer"] = "spread"
+    general_answer: str | None = Field(default=None, max_length=1200)
 
 
 class ExploreResponseEnvelope(BaseModel):
