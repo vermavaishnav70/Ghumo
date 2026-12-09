@@ -21,6 +21,7 @@
     "axios": "^1.6.7",
     "geist": "^1.2.2",
     "groq-sdk": "^0.8.0",
+    "maplibre-gl": "^6.22.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-router-dom": "^6.22.1"
