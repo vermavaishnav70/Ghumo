@@ -1,7 +1,64 @@
 import { detectBrowserCurrency } from "./currency.js";
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+const API_FALLBACK_URL = (import.meta.env.VITE_API_FALLBACK_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+const API_BACKENDS =
+  API_FALLBACK_URL && API_FALLBACK_URL !== API_BASE_URL
+    ? [API_BASE_URL, API_FALLBACK_URL]
+    : [API_BASE_URL];
+
+const fetchWithTimeout = async (url, options = {}, timeoutMs = 45000) => {
+  if (!timeoutMs || timeoutMs <= 0 || typeof AbortController === "undefined") {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timerId);
+  }
+};
+
+/**
+ * Try primary backend (Railway) first on every request.
+ * Fail over to fallback backend (Render) only on network errors, timeouts, or 5xx responses.
+ */
+const apiFetch = async (path, options = {}, { timeoutMs = 45000 } = {}) => {
+  let lastError = null;
+  for (let i = 0; i < API_BACKENDS.length; i += 1) {
+    const base = API_BACKENDS[i];
+    const hasFallback = i < API_BACKENDS.length - 1;
+    try {
+      const response = await fetchWithTimeout(`${base}${path}`, options, timeoutMs);
+      if (response.status >= 500 && hasFallback) {
+        console.warn(
+          `[apiFetch] Primary backend ${base} returned ${response.status}; failing over to fallback.`
+        );
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (hasFallback) {
+        console.warn(
+          `[apiFetch] Primary backend ${base} failed (${error?.message || "network error"}); failing over to fallback.`
+        );
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError || new Error("All backend deployments are unreachable.");
+};
 
 const normalizeApiError = async (response) => {
   try {
@@ -35,7 +92,7 @@ export const analyzeTripIntake = async ({
   user_currency = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/intake`, {
+  const response = await apiFetch(`/api/trips/intake`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -71,7 +128,7 @@ export const planTrip = async ({
   natural_language_query = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/plan`, {
+  const response = await apiFetch(`/api/trips/plan`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -123,7 +180,7 @@ export const planTripStream = async (
     natural_language_query: tripParams.natural_language_query || null,
   });
 
-  const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream`, {
+  const response = await apiFetch(`/api/trips/plan/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -195,7 +252,7 @@ export const selectTripOptions = async ({
   selected_transport_id = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/select-options`, {
+  const response = await apiFetch(`/api/trips/select-options`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -227,7 +284,7 @@ export const approveTripBooking = async ({
   thread_id = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/approve-booking`, {
+  const response = await apiFetch(`/api/trips/approve-booking`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -264,7 +321,7 @@ export const submitTripFeedback = async ({
   approved_booking = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/feedback`, {
+  const response = await apiFetch(`/api/trips/feedback`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -307,8 +364,10 @@ export const fetchAmbientWeather = async ({
   }
   const qs = params.toString();
   try {
-    const response = await fetch(
-      `${API_BASE_URL}/api/trips/ambient-weather${qs ? `?${qs}` : ""}`
+    const response = await apiFetch(
+      `/api/trips/ambient-weather${qs ? `?${qs}` : ""}`,
+      {},
+      { timeoutMs: 10000 }
     );
     if (!response.ok) {
       return null;
@@ -325,7 +384,7 @@ export const exploreDestination = async ({
   user_currency = null,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/explore`, {
+  const response = await apiFetch(`/api/trips/explore`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -359,7 +418,11 @@ export const fetchTripWeather = async ({
     number_of_days: `${number_of_days}`,
     trip_start,
   });
-  const response = await fetch(`${API_BASE_URL}/api/trips/weather?${query.toString()}`);
+  const response = await apiFetch(
+    `/api/trips/weather?${query.toString()}`,
+    {},
+    { timeoutMs: 15000 }
+  );
 
   if (!response.ok) {
     throw new Error(await normalizeApiError(response));
@@ -375,7 +438,7 @@ export const editTrip = async ({
   message,
   accessToken = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/trips/edit`, {
+  const response = await apiFetch(`/api/trips/edit`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -405,7 +468,7 @@ export const saveItinerary = async ({
   title,
   summary,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/itineraries`, {
+  const response = await apiFetch(`/api/itineraries`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -430,7 +493,7 @@ export const saveItinerary = async ({
 };
 
 export const listSavedItineraries = async (accessToken) => {
-  const response = await fetch(`${API_BASE_URL}/api/itineraries`, {
+  const response = await apiFetch(`/api/itineraries`, {
     headers: {
       ...getAuthHeaders(accessToken),
     },
@@ -445,7 +508,7 @@ export const listSavedItineraries = async (accessToken) => {
 };
 
 export const getSavedItinerary = async (accessToken, itineraryId) => {
-  const response = await fetch(`${API_BASE_URL}/api/itineraries/${itineraryId}`, {
+  const response = await apiFetch(`/api/itineraries/${itineraryId}`, {
     headers: {
       ...getAuthHeaders(accessToken),
     },
@@ -464,8 +527,8 @@ export const editSavedItinerary = async ({
   itineraryId,
   message,
 }) => {
-  const response = await fetch(
-    `${API_BASE_URL}/api/itineraries/${itineraryId}/edit`,
+  const response = await apiFetch(
+    `/api/itineraries/${itineraryId}/edit`,
     {
       method: "POST",
       headers: {
@@ -490,7 +553,7 @@ export const deleteSavedItinerary = async ({
   accessToken,
   itineraryId,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/itineraries/${itineraryId}`, {
+  const response = await apiFetch(`/api/itineraries/${itineraryId}`, {
     method: "DELETE",
     headers: {
       ...getAuthHeaders(accessToken),
@@ -510,8 +573,8 @@ export const restoreSavedItineraryVersion = async ({
   itineraryId,
   versionNumber,
 }) => {
-  const response = await fetch(
-    `${API_BASE_URL}/api/itineraries/${itineraryId}/versions/${versionNumber}/restore`,
+  const response = await apiFetch(
+    `/api/itineraries/${itineraryId}/versions/${versionNumber}/restore`,
     {
       method: "POST",
       headers: {
@@ -533,8 +596,8 @@ export const getSavedItineraryVersion = async ({
   itineraryId,
   versionNumber,
 }) => {
-  const response = await fetch(
-    `${API_BASE_URL}/api/itineraries/${itineraryId}/versions/${versionNumber}`,
+  const response = await apiFetch(
+    `/api/itineraries/${itineraryId}/versions/${versionNumber}`,
     {
       headers: {
         ...getAuthHeaders(accessToken),
@@ -551,7 +614,7 @@ export const getSavedItineraryVersion = async ({
 };
 
 export const listPlannerJournals = async (accessToken) => {
-  const response = await fetch(`${API_BASE_URL}/api/planner/journals`, {
+  const response = await apiFetch(`/api/planner/journals`, {
     headers: {
       ...getAuthHeaders(accessToken),
     },
@@ -564,8 +627,8 @@ export const listPlannerJournals = async (accessToken) => {
 };
 
 export const getPlannerJournal = async (accessToken, journalId) => {
-  const response = await fetch(
-    `${API_BASE_URL}/api/planner/journals/${journalId}`,
+  const response = await apiFetch(
+    `/api/planner/journals/${journalId}`,
     {
       headers: {
         ...getAuthHeaders(accessToken),
@@ -589,7 +652,7 @@ export const upsertPlannerJournal = async ({
   trip_request = null,
   trip_data = null,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/planner/journals`, {
+  const response = await apiFetch(`/api/planner/journals`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -613,7 +676,7 @@ export const upsertPlannerJournal = async ({
 };
 
 export const listSavedPlaces = async (accessToken) => {
-  const response = await fetch(`${API_BASE_URL}/api/planner/saved-places`, {
+  const response = await apiFetch(`/api/planner/saved-places`, {
     headers: {
       ...getAuthHeaders(accessToken),
     },
@@ -632,7 +695,7 @@ export const upsertSavedPlace = async ({
   destination = null,
   place,
 }) => {
-  const response = await fetch(`${API_BASE_URL}/api/planner/saved-places`, {
+  const response = await apiFetch(`/api/planner/saved-places`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -653,8 +716,8 @@ export const upsertSavedPlace = async ({
 };
 
 export const deleteSavedPlace = async ({ accessToken, place_key }) => {
-  const response = await fetch(
-    `${API_BASE_URL}/api/planner/saved-places/${encodeURIComponent(place_key)}`,
+  const response = await apiFetch(
+    `/api/planner/saved-places/${encodeURIComponent(place_key)}`,
     {
       method: "DELETE",
       headers: {
