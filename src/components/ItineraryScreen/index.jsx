@@ -21,9 +21,11 @@ import {
   getSavedItinerary,
   getSavedItineraryVersion,
   planTrip,
+  planTripStream,
   restoreSavedItineraryVersion,
   saveItinerary,
   selectTripOptions,
+  submitTripFeedback,
 } from "../../utils/apiService.js";
 
 const PENDING_SAVE_KEY = "pendingItinerarySave";
@@ -57,6 +59,8 @@ const ItineraryScreen = () => {
   const [savedTripMissing, setSavedTripMissing] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState("timeline");
+  const [liveStep, setLiveStep] = useState("");
+  const [initialSelections, setInitialSelections] = useState(null);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -158,14 +162,24 @@ const ItineraryScreen = () => {
       }
 
       try {
-        const response = await planTrip(currentTripRequest);
+        const response = await planTripStream(currentTripRequest, {
+          onCheckpoint: (evt) => setLiveStep(evt.label || evt.node || ""),
+          accessToken,
+        });
         setData(response);
+        setInitialSelections({
+          flightId: response?.booking_state?.selected_flight_id || null,
+          stayId: response?.booking_state?.selected_stay_id || null,
+          transportId: response?.booking_state?.selected_transport_id || null,
+        });
         sessionStorage.setItem(cacheKey, JSON.stringify(response));
         setLoading(false);
+        setLiveStep("");
         loadWeather(currentTripRequest);
       } catch (requestError) {
         setError(`Failed to fetch itinerary. ${requestError.message}`);
         setLoading(false);
+        setLiveStep("");
       }
     };
 
@@ -284,6 +298,7 @@ const ItineraryScreen = () => {
         selected_flight_id,
         selected_stay_id,
         selected_transport_id,
+        accessToken,
       });
       setData(updated);
       if (cacheKey && !isSavedMode) {
@@ -296,7 +311,12 @@ const ItineraryScreen = () => {
     }
   };
 
-  const handleApproveBooking = async ({ approved, approval_notes }) => {
+  const handleApproveBooking = async ({
+    approved,
+    approval_notes,
+    idempotency_key = null,
+    thread_id = null,
+  }) => {
     if (!tripRequest || !data || approvingBooking) {
       return;
     }
@@ -309,6 +329,9 @@ const ItineraryScreen = () => {
         current_itinerary: data,
         approved,
         approval_notes,
+        idempotency_key,
+        thread_id: thread_id || data?.booking_state?.thread_id || null,
+        accessToken,
       });
       setData(updated);
       if (cacheKey && !isSavedMode) {
@@ -319,6 +342,41 @@ const ItineraryScreen = () => {
     } finally {
       setApprovingBooking(false);
     }
+  };
+
+  const handleSubmitFeedback = async ({
+    rating,
+    reason_tags = [],
+    comment = null,
+  }) => {
+    if (!tripRequest || !data) {
+      return;
+    }
+    const booking = data.booking_state;
+    await submitTripFeedback({
+      thread_id: booking?.thread_id || null,
+      destination: tripRequest.destination,
+      rating,
+      reason_tags,
+      comment,
+      overrode_flight: Boolean(
+        initialSelections?.flightId &&
+          booking?.selected_flight_id &&
+          booking.selected_flight_id !== initialSelections.flightId
+      ),
+      overrode_stay: Boolean(
+        initialSelections?.stayId &&
+          booking?.selected_stay_id &&
+          booking.selected_stay_id !== initialSelections.stayId
+      ),
+      overrode_transport: Boolean(
+        initialSelections?.transportId &&
+          booking?.selected_transport_id &&
+          booking.selected_transport_id !== initialSelections.transportId
+      ),
+      approved_booking: Boolean(booking?.approved_by_user),
+      accessToken,
+    });
   };
 
   const handleEdit = async (message) => {
@@ -346,6 +404,7 @@ const ItineraryScreen = () => {
           trip_request: tripRequest,
           current_itinerary: data,
           message,
+          accessToken,
         });
         setData(response);
         const finalMessages = [
@@ -565,7 +624,7 @@ const ItineraryScreen = () => {
         <div className="itinerary-history-card">
           <div className="itinerary-history-title">Weather Context</div>
           <div className="itinerary-history-subtitle">
-            Add a departure date in the Trip Studio to load daily forecast
+            Add a departure date in the planner to load daily forecast
             context.
           </div>
         </div>
@@ -761,14 +820,14 @@ const ItineraryScreen = () => {
                   )}
                   <Link
                     className="itinerary-action-button secondary"
-                    to="/fill-details"
+                    to="/"
                     onClick={() => {
                       if (cacheKey && !isSavedMode) {
                         sessionStorage.removeItem(cacheKey);
                       }
                     }}
                   >
-                    New Trip Studio
+                    New Trip
                   </Link>
                 </div>
               </div>
@@ -790,6 +849,7 @@ const ItineraryScreen = () => {
               onTabChange={setWorkspaceTab}
               onSelectOptions={handleSelectOptions}
               onApproveBooking={handleApproveBooking}
+              onSubmitFeedback={handleSubmitFeedback}
               updatingOptions={updatingOptions}
               approvingBooking={approvingBooking}
             >
@@ -851,7 +911,7 @@ const ItineraryScreen = () => {
     );
   }
 
-  if (loading) return <ItinerarySkeleton />;
+  if (loading) return <ItinerarySkeleton liveStep={liveStep} />;
   if (savedTripMissing) return <NotFoundScreen />;
   if (sessionExpired) {
     return (

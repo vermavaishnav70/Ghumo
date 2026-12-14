@@ -1,7 +1,8 @@
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_orchestrator, get_weather_service
+from app.dependencies import get_current_user, get_orchestrator, get_weather_service
 from app.main import create_app
+from app.schemas.auth import AuthenticatedUser
 from app.schemas.trips import PlannedTripResult, TripPlanData, TripPlanMeta
 from app.schemas.weather import WeatherForecast
 
@@ -90,6 +91,9 @@ class StubWeatherService:
 def test_plan_trip_endpoint_returns_envelope() -> None:
     app = create_app()
     app.dependency_overrides[get_orchestrator] = lambda: StubOrchestrator()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id="user-1", email="traveler@example.com"
+    )
     client = TestClient(app)
 
     response = client.post(
@@ -133,6 +137,9 @@ def test_weather_endpoint_returns_forecast_envelope() -> None:
 def test_edit_trip_endpoint_returns_updated_itinerary() -> None:
     app = create_app()
     app.dependency_overrides[get_orchestrator] = lambda: StubOrchestrator()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id="user-1", email="traveler@example.com"
+    )
     client = TestClient(app)
 
     response = client.post(

@@ -8,7 +8,14 @@ TripBudget = Literal["Low", "Medium", "High"]
 ValidationStatus = Literal["verified", "partially_verified", "unverified_estimates"]
 CheckpointStep = Literal["planning", "research", "evaluation", "validation", "review", "booking"]
 CheckpointStatus = Literal["completed", "active", "pending", "warning"]
-BookingStatus = Literal["awaiting_approval", "approved_ready_to_book"]
+BookingStatus = Literal[
+    "awaiting_approval",
+    "approved_ready_to_book",
+    "test_order_confirmed",
+]
+TrustLevel = Literal["VERIFIED", "ESTIMATED", "HANDOFF"]
+GuardrailLayer = Literal["input", "tool", "output", "action"]
+GuardrailSeverity = Literal["info", "warning", "blocked"]
 
 
 class Activity(BaseModel):
@@ -53,6 +60,11 @@ class FlightOption(BaseModel):
     source_name: str = Field(min_length=1, max_length=120)
     booking_url: str = Field(min_length=1, max_length=500)
     verified: bool = False
+    trust_level: TrustLevel = "ESTIMATED"
+    fetched_at: datetime | None = None
+    provider_offer_id: str | None = Field(default=None, max_length=120)
+    offer_expires_at: datetime | None = None
+    is_test_mode: bool = False
     verification_note: str = Field(default="", max_length=240)
     recommended: bool = False
 
@@ -75,7 +87,11 @@ class StayOption(BaseModel):
     fit_reason: str = Field(min_length=1, max_length=300)
     source_name: str = Field(min_length=1, max_length=120)
     booking_url: str = Field(min_length=1, max_length=500)
+    source_url: str | None = Field(default=None, max_length=500)
+    osm_id: str | None = Field(default=None, max_length=80)
     verified: bool = False
+    trust_level: TrustLevel = "ESTIMATED"
+    fetched_at: datetime | None = None
     verification_note: str = Field(default="", max_length=240)
     recommended: bool = False
 
@@ -96,6 +112,8 @@ class TransportOption(BaseModel):
     source_name: str = Field(min_length=1, max_length=120)
     booking_url: str = Field(min_length=1, max_length=500)
     verified: bool = False
+    trust_level: TrustLevel = "ESTIMATED"
+    fetched_at: datetime | None = None
     verification_note: str = Field(default="", max_length=240)
     recommended: bool = False
 
@@ -104,6 +122,8 @@ class CostBreakdown(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     currency: str = Field(default="USD", max_length=10)
+    fx_rate_from_usd: float = Field(default=1.0, gt=0)
+    fx_fetched_at: datetime | None = None
     flights_total: int = Field(default=0, ge=0)
     stays_total: int = Field(default=0, ge=0)
     transport_total: int = Field(default=0, ge=0)
@@ -167,6 +187,29 @@ class BookingLinkItem(BaseModel):
     verified: bool = False
 
 
+class GuardrailEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layer: GuardrailLayer
+    code: str = Field(min_length=1, max_length=80)
+    severity: GuardrailSeverity = "info"
+    message: str = Field(min_length=1, max_length=320)
+
+
+class GuardrailReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    passed: bool = True
+    pii_redacted: list[str] = Field(default_factory=list, max_length=12)
+    injection_checks_passed: bool = True
+    tool_calls_used: int = Field(default=0, ge=0)
+    tavily_calls_used: int = Field(default=0, ge=0)
+    tavily_budget_limit: int = Field(default=6, ge=0)
+    downgraded_claims: int = Field(default=0, ge=0)
+    blocked_urls: int = Field(default=0, ge=0)
+    events: list[GuardrailEvent] = Field(default_factory=list, max_length=20)
+
+
 class BookingAssistanceState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -175,6 +218,11 @@ class BookingAssistanceState(BaseModel):
     approved_by_user: bool = False
     approved_at: datetime | None = None
     approval_notes: str | None = Field(default=None, max_length=400)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    thread_id: str | None = Field(default=None, max_length=128)
+    provider_order_id: str | None = Field(default=None, max_length=120)
+    booking_reference: str | None = Field(default=None, max_length=80)
+    is_test_order: bool = False
     selected_flight_id: str | None = Field(default=None, max_length=80)
     selected_stay_id: str | None = Field(default=None, max_length=80)
     selected_transport_id: str | None = Field(default=None, max_length=80)
@@ -205,6 +253,7 @@ class TripPlanData(BaseModel):
     booking_state: BookingAssistanceState | None = None
     checkpoints: list[WorkflowCheckpoint] = Field(default_factory=list, max_length=10)
     agent_summary: str | None = Field(default=None, max_length=800)
+    guardrail_report: GuardrailReport | None = None
 
 
 class ProviderActivity(BaseModel):
@@ -235,10 +284,17 @@ class TripPlanMeta(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: str = Field(default_factory=lambda: str(uuid4()))
+    thread_id: str | None = None
     provider: str | None = None
     model: str | None = None
+    model_tier: str | None = None
     attempted_providers: list[str] = Field(default_factory=list)
     workflow_engine: str = "langgraph"
+    prompt_versions: dict[str, str] = Field(default_factory=dict)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    cache_hit: bool = False
     generated_at: datetime = Field(
         default_factory=lambda: datetime.now(tz=timezone.utc)
     )
@@ -255,6 +311,7 @@ class TripPlanRequest(BaseModel):
     itinerary_type: str = Field(min_length=2, max_length=80)
     budget: TripBudget
     budget_amount: int | None = Field(default=None, ge=50, le=500000)
+    currency: str = Field(default="USD", min_length=3, max_length=10)
     preferences: list[str] = Field(default_factory=list, max_length=12)
     natural_language_query: str | None = Field(default=None, max_length=2000)
 
@@ -265,6 +322,14 @@ class TripPlanRequest(BaseModel):
         if not normalized_value:
             raise ValueError("must not be empty")
         return normalized_value
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def normalize_currency(cls, value: str | None) -> str:
+        normalized_value = str(value or "USD").strip().upper()
+        if len(normalized_value) < 3:
+            return "USD"
+        return normalized_value[:10]
 
     @field_validator("origin", "natural_language_query", mode="before")
     @classmethod
@@ -383,6 +448,97 @@ class TripBookingApprovalRequest(BaseModel):
     current_itinerary: TripPlanData
     approved: bool
     approval_notes: str | None = Field(default=None, max_length=400)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    thread_id: str | None = Field(default=None, max_length=128)
+
+
+class TripFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str | None = Field(default=None, max_length=120)
+    thread_id: str | None = Field(default=None, max_length=128)
+    destination: str = Field(min_length=1, max_length=120)
+    rating: Literal["up", "down"]
+    reason_tags: list[str] = Field(default_factory=list, max_length=8)
+    comment: str | None = Field(default=None, max_length=500)
+    overrode_flight: bool = False
+    overrode_stay: bool = False
+    overrode_transport: bool = False
+    approved_booking: bool | None = None
+
+
+class TripFeedbackData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    feedback_id: str = Field(min_length=1, max_length=120)
+    recorded_at: datetime = Field(
+        default_factory=lambda: datetime.now(tz=timezone.utc)
+    )
+    persisted_to: Literal["supabase", "memory"] = "memory"
+
+
+class TripFeedbackResponseEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    success: bool
+    data: TripFeedbackData | None = None
+    error: str | None = None
+    meta: TripPlanMeta | None = None
+
+
+class ExplorePlaceCard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=100)
+    kind: Literal["place", "stay"] = "place"
+    title: str = Field(min_length=1, max_length=140)
+    subtitle: str = Field(default="", max_length=180)
+    neighborhood: str = Field(default="", max_length=120)
+    best_hour: str = Field(default="", max_length=100)
+    note: str = Field(default="", max_length=420)
+    accent: str = Field(default="#F4E7E4", max_length=32)
+    estimated_price: str | None = Field(default=None, max_length=60)
+    trust_level: TrustLevel = "ESTIMATED"
+    provider_url: str | None = Field(default=None, max_length=400)
+
+
+class ExploreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=2, max_length=600)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def normalize_query(cls, value: str) -> str:
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("must not be empty")
+        return normalized
+
+
+class ExploreSpreadData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    destination: str = Field(min_length=1, max_length=120)
+    region_label: str = Field(default="", max_length=120)
+    headline: str = Field(min_length=1, max_length=200)
+    editorial_lead: str = Field(min_length=1, max_length=700)
+    season_note: str = Field(default="", max_length=240)
+    weather_hint: str | None = Field(default=None, max_length=200)
+    places: list[ExplorePlaceCard] = Field(default_factory=list, max_length=8)
+    stays: list[ExplorePlaceCard] = Field(default_factory=list, max_length=4)
+    follow_ups: list[str] = Field(default_factory=list, max_length=6)
+    suggested_trip_request: TripPlanRequest
+    guardrail_notes: list[str] = Field(default_factory=list, max_length=6)
+
+
+class ExploreResponseEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    success: bool
+    data: ExploreSpreadData | None = None
+    error: str | None = None
+    meta: TripPlanMeta | None = None
 
 
 def normalize_provider_trip_plan(payload: ProviderTripPlanData | TripPlanData | dict) -> TripPlanData:

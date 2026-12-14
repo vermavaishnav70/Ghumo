@@ -386,6 +386,21 @@
   width: 80%;
 }
 
+.itinerary-live-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  background: var(--saffron-tint);
+  border: 1px solid rgba(201, 73, 30, 0.25);
+  color: var(--saffron-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .itinerary-content-grid {
     padding: 20px 16px 64px;

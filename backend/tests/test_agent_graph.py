@@ -1,8 +1,9 @@
 import asyncio
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_orchestrator
+from app.dependencies import get_current_user, get_orchestrator
 from app.main import create_app
+from app.schemas.auth import AuthenticatedUser
 from app.schemas.trips import (
     TripBookingApprovalRequest,
     TripIntakeRequest,
@@ -127,6 +128,9 @@ def test_select_options_and_approve_booking_endpoints() -> None:
     app = create_app()
     app.dependency_overrides[get_orchestrator] = lambda: TripPlanningOrchestrator(
         providers=[StubAIProvider()]
+    )
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        id="user-1", email="traveler@example.com"
     )
     client = TestClient(app)
 

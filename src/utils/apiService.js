@@ -10,6 +10,12 @@ const normalizeApiError = async (response) => {
   }
 };
 
+const createApiError = async (response) => {
+  const error = new Error(await normalizeApiError(response));
+  error.status = response.status;
+  return error;
+};
+
 const getAuthHeaders = (accessToken) => {
   if (!accessToken) {
     return {};
@@ -24,11 +30,13 @@ export const analyzeTripIntake = async ({
   prompt,
   current_spec = null,
   answers = {},
+  accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/intake`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
     },
     body: JSON.stringify({
       prompt,
@@ -38,7 +46,7 @@ export const analyzeTripIntake = async ({
   });
 
   if (!response.ok) {
-    throw new Error(await normalizeApiError(response));
+    throw await createApiError(response);
   }
 
   const payload = await response.json();
@@ -54,13 +62,16 @@ export const planTrip = async ({
   itinerary_type,
   budget,
   budget_amount = null,
+  currency = "USD",
   preferences = [],
   natural_language_query = null,
+  accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/plan`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
     },
     body: JSON.stringify({
       destination,
@@ -71,17 +82,105 @@ export const planTrip = async ({
       itinerary_type: itinerary_type || "City Experiences",
       budget,
       budget_amount: budget_amount ? Number(budget_amount) : null,
+      currency: currency || "USD",
       preferences: Array.isArray(preferences) ? preferences : [],
       natural_language_query: natural_language_query || null,
     }),
   });
 
   if (!response.ok) {
-    throw new Error(await normalizeApiError(response));
+    throw await createApiError(response);
   }
 
   const payload = await response.json();
   return payload.data;
+};
+
+export const planTripStream = async (
+  tripParams,
+  { onCheckpoint, accessToken = null } = {}
+) => {
+  const token = accessToken || tripParams?.accessToken || null;
+  const body = JSON.stringify({
+    destination: tripParams.destination,
+    origin: tripParams.origin || null,
+    number_of_days: Number(tripParams.number_of_days) || 3,
+    trip_start: tripParams.trip_start || null,
+    travelers: Number(tripParams.travelers) || 1,
+    itinerary_type: tripParams.itinerary_type || "City Experiences",
+    budget: tripParams.budget,
+    budget_amount: tripParams.budget_amount
+      ? Number(tripParams.budget_amount)
+      : null,
+    currency: tripParams.currency || "USD",
+    preferences: Array.isArray(tripParams.preferences)
+      ? tripParams.preferences
+      : [],
+    natural_language_query: tripParams.natural_language_query || null,
+  });
+
+  const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(token),
+    },
+    body,
+  });
+
+  if (
+    response.status === 400 ||
+    response.status === 401 ||
+    response.status === 403
+  ) {
+    throw await createApiError(response);
+  }
+
+  if (!response.ok || !response.body) {
+    return planTrip({ ...tripParams, accessToken: token });
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let completedData = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() || "";
+
+    for (const frame of frames) {
+      const dataLines = frame
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim());
+      if (!dataLines.length) continue;
+
+      let eventPayload;
+      try {
+        eventPayload = JSON.parse(dataLines.join("\n"));
+      } catch {
+        continue;
+      }
+
+      if (eventPayload.event === "checkpoint" && onCheckpoint) {
+        onCheckpoint(eventPayload);
+      } else if (eventPayload.event === "error") {
+        throw new Error(eventPayload.error || "Trip planning failed.");
+      } else if (eventPayload.event === "complete" && eventPayload.data) {
+        completedData = eventPayload.data;
+      }
+    }
+  }
+
+  if (completedData) {
+    return completedData;
+  }
+  return planTrip({ ...tripParams, accessToken: token });
 };
 
 export const selectTripOptions = async ({
@@ -90,11 +189,13 @@ export const selectTripOptions = async ({
   selected_flight_id = null,
   selected_stay_id = null,
   selected_transport_id = null,
+  accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/select-options`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
     },
     body: JSON.stringify({
       trip_request,
@@ -106,7 +207,7 @@ export const selectTripOptions = async ({
   });
 
   if (!response.ok) {
-    throw new Error(await normalizeApiError(response));
+    throw await createApiError(response);
   }
 
   const payload = await response.json();
@@ -118,22 +219,115 @@ export const approveTripBooking = async ({
   current_itinerary,
   approved,
   approval_notes = null,
+  idempotency_key = null,
+  thread_id = null,
+  accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/approve-booking`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
     },
     body: JSON.stringify({
       trip_request,
       current_itinerary,
       approved: Boolean(approved),
       approval_notes: approval_notes || null,
+      idempotency_key: idempotency_key || null,
+      thread_id: thread_id || null,
     }),
   });
 
   if (!response.ok) {
-    throw new Error(await normalizeApiError(response));
+    throw await createApiError(response);
+  }
+
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const submitTripFeedback = async ({
+  request_id = null,
+  thread_id = null,
+  destination,
+  rating,
+  reason_tags = [],
+  comment = null,
+  overrode_flight = false,
+  overrode_stay = false,
+  overrode_transport = false,
+  approved_booking = null,
+  accessToken = null,
+}) => {
+  const response = await fetch(`${API_BASE_URL}/api/trips/feedback`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      request_id,
+      thread_id,
+      destination,
+      rating,
+      reason_tags,
+      comment,
+      overrode_flight: Boolean(overrode_flight),
+      overrode_stay: Boolean(overrode_stay),
+      overrode_transport: Boolean(overrode_transport),
+      approved_booking,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const fetchAmbientWeather = async ({
+  lat = null,
+  lon = null,
+  city = null,
+} = {}) => {
+  const params = new URLSearchParams();
+  if (lat !== null && lat !== undefined && lon !== null && lon !== undefined) {
+    params.set("lat", `${lat}`);
+    params.set("lon", `${lon}`);
+  }
+  if (city) {
+    params.set("city", city);
+  }
+  const qs = params.toString();
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/api/trips/ambient-weather${qs ? `?${qs}` : ""}`
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const payload = await response.json();
+    return payload.data || null;
+  } catch {
+    return null;
+  }
+};
+
+export const exploreDestination = async ({ query, accessToken = null }) => {
+  const response = await fetch(`${API_BASE_URL}/api/trips/explore`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({ query }),
+  });
+
+  if (!response.ok) {
+    throw await createApiError(response);
   }
 
   const payload = await response.json();
@@ -168,11 +362,13 @@ export const editTrip = async ({
   trip_request,
   current_itinerary,
   message,
+  accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/edit`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
     },
     body: JSON.stringify({
       trip_request,
@@ -182,7 +378,7 @@ export const editTrip = async ({
   });
 
   if (!response.ok) {
-    throw new Error(await normalizeApiError(response));
+    throw await createApiError(response);
   }
 
   const payload = await response.json();

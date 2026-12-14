@@ -1,7 +1,0 @@
-.mainScreen {
-  width: 100%;
-  min-height: 100vh;
-  background: var(--bg-sandstone);
-  display: flex;
-  flex-direction: column;
-}

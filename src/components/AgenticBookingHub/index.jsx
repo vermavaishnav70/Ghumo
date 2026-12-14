@@ -32,6 +32,7 @@ const AgenticBookingHub = ({
   onTabChange,
   onSelectOptions,
   onApproveBooking,
+  onSubmitFeedback,
   updatingOptions = false,
   approvingBooking = false,
   children,
@@ -39,6 +40,10 @@ const AgenticBookingHub = ({
   const [bookingFilter, setBookingFilter] = useState("all");
   const [confirmChecked, setConfirmChecked] = useState(false);
   const [approvalNotes, setApprovalNotes] = useState("");
+  const [feedbackRating, setFeedbackRating] = useState(null);
+  const [feedbackTags, setFeedbackTags] = useState([]);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   const flights = data?.flights || [];
   const stays = data?.stays || [];
@@ -47,6 +52,15 @@ const AgenticBookingHub = ({
   const validationReport = data?.validation_report;
   const bookingState = data?.booking_state;
   const checkpoints = data?.checkpoints || [];
+  const guardrailReport = data?.guardrail_report;
+  const guardrailAlerts = (guardrailReport?.events || []).filter(
+    (evt) => evt.severity === "warning" || evt.severity === "blocked"
+  );
+  const hasGuardrailBanner =
+    Boolean(guardrailReport?.pii_redacted?.length) ||
+    Boolean(guardrailReport?.downgraded_claims) ||
+    Boolean(guardrailReport?.blocked_urls) ||
+    guardrailAlerts.length > 0;
 
   const selectedFlightId =
     bookingState?.selected_flight_id ||
@@ -62,6 +76,56 @@ const AgenticBookingHub = ({
     transportOptions[0]?.id;
 
   const isApproved = Boolean(bookingState?.approved_by_user);
+  const isTestOrderConfirmed = Boolean(
+    bookingState?.status === "test_order_confirmed" && bookingState?.booking_reference
+  );
+
+  const formatMoney = (amount, currencyCode) => {
+    const code = currencyCode || costBreakdown?.currency || "USD";
+    const num = Number(amount || 0).toLocaleString();
+    return code === "USD" ? `$${num}` : `${code} ${num}`;
+  };
+
+  const formatTrustBadge = (option, verifiedLabel, estimatedLabel) => {
+    const level = option?.trust_level || (option?.verified ? "VERIFIED" : "ESTIMATED");
+    if (option?.verified || level === "VERIFIED") {
+      return {
+        cls: "verified",
+        icon: "check",
+        text: option?.is_test_mode ? "Duffel Sandbox Verified" : verifiedLabel,
+      };
+    }
+    if (level === "HANDOFF") {
+      return {
+        cls: "handoff",
+        icon: "link",
+        text: "Provider Handoff",
+      };
+    }
+    return {
+      cls: "estimated",
+      icon: "alert",
+      text: estimatedLabel,
+    };
+  };
+
+  const handleToggleFeedbackTag = (tag) => {
+    setFeedbackTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSendFeedback = async (rating) => {
+    if (!onSubmitFeedback || submittingFeedback) return;
+    setFeedbackRating(rating);
+    setSubmittingFeedback(true);
+    try {
+      await onSubmitFeedback({ rating, reason_tags: feedbackTags });
+      setFeedbackSubmitted(true);
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
 
   const handleStepClick = (stepName) => {
     if (stepName === "planning") onTabChange("timeline");
@@ -114,8 +178,11 @@ const AgenticBookingHub = ({
             <div className="dispatch-ledger-cell">
               <span className="dispatch-cell-key">Estimated Total</span>
               <span className="dispatch-cell-val tabular">
-                ${costBreakdown.estimated_total.toLocaleString()}
-                <small> (${costBreakdown.per_person_total.toLocaleString()}/pax)</small>
+                {formatMoney(costBreakdown.estimated_total, costBreakdown.currency)}
+                <small>
+                  {" "}
+                  ({formatMoney(costBreakdown.per_person_total, costBreakdown.currency)}/pax)
+                </small>
               </span>
             </div>
             <div className="dispatch-ledger-cell">
@@ -125,7 +192,7 @@ const AgenticBookingHub = ({
                   costBreakdown.within_budget ? "pine" : "terracotta"
                 } tabular`}
               >
-                ${costBreakdown.budget_target.toLocaleString()} ·{" "}
+                {formatMoney(costBreakdown.budget_target, costBreakdown.currency)} ·{" "}
                 {costBreakdown.within_budget ? "Within Budget" : "Over Target"}
               </span>
             </div>
@@ -147,8 +214,36 @@ const AgenticBookingHub = ({
                   isApproved ? "pine" : "saffron"
                 }`}
               >
-                {isApproved ? "Approved for Handoff" : "Awaiting Approval"}
+                {isTestOrderConfirmed
+                  ? `Test Order ${bookingState.booking_reference}`
+                  : isApproved
+                    ? "Approved for Handoff"
+                    : "Awaiting Approval"}
               </span>
+            </div>
+          </div>
+        ) : null}
+
+        {hasGuardrailBanner ? (
+          <div className="dispatch-guardrail-banner" role="status">
+            <LockIcon size={14} />
+            <div className="dispatch-guardrail-copy">
+              <strong>Guardrails Active:</strong>{" "}
+              {guardrailReport?.pii_redacted?.length
+                ? `Redacted personal data (${guardrailReport.pii_redacted.join(", ")}) before LLM calls. `
+                : ""}
+              {guardrailReport?.downgraded_claims
+                ? `Downgraded ${guardrailReport.downgraded_claims} unverified price claim(s) to estimates. `
+                : ""}
+              {guardrailReport?.blocked_urls
+                ? `Blocked ${guardrailReport.blocked_urls} ungrounded URL(s). `
+                : ""}
+              {!guardrailReport?.pii_redacted?.length &&
+              !guardrailReport?.downgraded_claims &&
+              !guardrailReport?.blocked_urls &&
+              guardrailAlerts[0]?.message
+                ? guardrailAlerts[0].message
+                : "Outputs verified against fetched sources & tool budgets."}
             </div>
           </div>
         ) : null}
@@ -223,6 +318,11 @@ const AgenticBookingHub = ({
               <div className="agentic-options-list">
                 {flights.map((flight) => {
                   const isSelected = flight.id === selectedFlightId;
+                  const flightBadge = formatTrustBadge(
+                    flight,
+                    "Live Verified",
+                    "Fare Estimate"
+                  );
                   return (
                     <div
                       key={flight.id}
@@ -233,23 +333,19 @@ const AgenticBookingHub = ({
                           <span className="agentic-fit-pill tabular">
                             {flight.fit_score}% Fit
                           </span>
-                          <span
-                            className={`agentic-verify-pill ${
-                              flight.verified ? "verified" : "estimated"
-                            }`}
-                          >
-                            {flight.verified ? (
-                              <>
-                                <CheckIcon size={12} />
-                                <span>Live Verified</span>
-                              </>
+                          <span className={`agentic-verify-pill ${flightBadge.cls}`}>
+                            {flightBadge.icon === "check" ? (
+                              <CheckIcon size={12} />
+                            ) : flightBadge.icon === "link" ? (
+                              <ExternalLinkIcon size={12} />
                             ) : (
-                              <>
-                                <AlertIcon size={12} />
-                                <span>Fare Estimate</span>
-                              </>
+                              <AlertIcon size={12} />
                             )}
+                            <span>{flightBadge.text}</span>
                           </span>
+                          {flight.is_test_mode ? (
+                            <span className="agentic-sandbox-pill">Test Mode Fare</span>
+                          ) : null}
                           {isSelected ? (
                             <span className="agentic-selected-pill">Selected</span>
                           ) : null}
@@ -379,6 +475,11 @@ const AgenticBookingHub = ({
               <div className="agentic-options-list">
                 {stays.map((stay) => {
                   const isSelected = stay.id === selectedStayId;
+                  const stayBadge = formatTrustBadge(
+                    stay,
+                    "Rate Verified",
+                    "Seasonal Estimate"
+                  );
                   return (
                     <div
                       key={stay.id}
@@ -389,22 +490,15 @@ const AgenticBookingHub = ({
                           <span className="agentic-fit-pill tabular">
                             {stay.fit_score}% Fit
                           </span>
-                          <span
-                            className={`agentic-verify-pill ${
-                              stay.verified ? "verified" : "estimated"
-                            }`}
-                          >
-                            {stay.verified ? (
-                              <>
-                                <CheckIcon size={12} />
-                                <span>Rate Verified</span>
-                              </>
+                          <span className={`agentic-verify-pill ${stayBadge.cls}`}>
+                            {stayBadge.icon === "check" ? (
+                              <CheckIcon size={12} />
+                            ) : stayBadge.icon === "link" ? (
+                              <ExternalLinkIcon size={12} />
                             ) : (
-                              <>
-                                <AlertIcon size={12} />
-                                <span>Seasonal Estimate</span>
-                              </>
+                              <AlertIcon size={12} />
                             )}
+                            <span>{stayBadge.text}</span>
                           </span>
                           {isSelected ? (
                             <span className="agentic-selected-pill">Selected</span>
@@ -508,6 +602,11 @@ const AgenticBookingHub = ({
               <div className="agentic-options-list">
                 {transportOptions.map((trans) => {
                   const isSelected = trans.id === selectedTransportId;
+                  const transBadge = formatTrustBadge(
+                    trans,
+                    "Tariff Verified",
+                    "Mobility Estimate"
+                  );
                   return (
                     <div
                       key={trans.id}
@@ -518,22 +617,15 @@ const AgenticBookingHub = ({
                           <span className="agentic-fit-pill tabular">
                             {trans.fit_score}% Fit
                           </span>
-                          <span
-                            className={`agentic-verify-pill ${
-                              trans.verified ? "verified" : "estimated"
-                            }`}
-                          >
-                            {trans.verified ? (
-                              <>
-                                <CheckIcon size={12} />
-                                <span>Tariff Verified</span>
-                              </>
+                          <span className={`agentic-verify-pill ${transBadge.cls}`}>
+                            {transBadge.icon === "check" ? (
+                              <CheckIcon size={12} />
+                            ) : transBadge.icon === "link" ? (
+                              <ExternalLinkIcon size={12} />
                             ) : (
-                              <>
-                                <AlertIcon size={12} />
-                                <span>Mobility Estimate</span>
-                              </>
+                              <AlertIcon size={12} />
                             )}
+                            <span>{transBadge.text}</span>
                           </span>
                           {isSelected ? (
                             <span className="agentic-selected-pill">Selected</span>
@@ -763,6 +855,8 @@ const AgenticBookingHub = ({
                     onApproveBooking({
                       approved: true,
                       approval_notes: approvalNotes,
+                      idempotency_key: `idem-${selectedFlightId || "f"}-${selectedStayId || "s"}-${selectedTransportId || "t"}`,
+                      thread_id: bookingState?.thread_id || null,
                     })
                   }
                 >
@@ -780,10 +874,16 @@ const AgenticBookingHub = ({
                   <div>
                     <span className="agentic-verify-pill verified">
                       <CheckIcon size={12} />
-                      <span>Explicitly Approved</span>
+                      <span>
+                        {isTestOrderConfirmed
+                          ? `Duffel Test Order Confirmed (${bookingState.booking_reference})`
+                          : "Explicitly Approved"}
+                      </span>
                     </span>
                     <h3 className="agentic-approval-title" style={{ marginTop: "8px" }}>
-                      Guided Booking Checklist & Provider Handoff
+                      {isTestOrderConfirmed
+                        ? `Sandbox Flight Order ${bookingState.provider_order_id} & Stay Handoffs`
+                        : "Guided Booking Checklist & Provider Handoff"}
                     </h3>
                   </div>
                   <button
@@ -797,6 +897,14 @@ const AgenticBookingHub = ({
                     Revoke Approval
                   </button>
                 </div>
+
+                {isTestOrderConfirmed ? (
+                  <div className="agentic-test-order-banner">
+                    <strong>Simulated Sandbox Booking Reference:</strong>{" "}
+                    <code className="tabular">{bookingState.booking_reference}</code> ·{" "}
+                    No real card was charged or live airline ticket issued.
+                  </div>
+                ) : null}
 
                 <div className="agentic-booking-links-grid">
                   {(bookingState?.booking_links || []).map((link, idx) => (
@@ -838,6 +946,62 @@ const AgenticBookingHub = ({
                 </div>
               </div>
             )}
+
+            {onSubmitFeedback ? (
+              <div className="agentic-feedback-strip">
+                <div className="agentic-feedback-head">
+                  <strong>Rate this agent plan & validation</strong>
+                  {feedbackSubmitted ? (
+                    <span className="agentic-verify-pill verified">
+                      <CheckIcon size={12} />
+                      <span>Feedback recorded</span>
+                    </span>
+                  ) : null}
+                </div>
+                <div className="agentic-feedback-tags">
+                  {[
+                    "Great fit",
+                    "Too expensive",
+                    "Bad flight times",
+                    "Stale price",
+                  ].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`bookings-filter-pill ${
+                        feedbackTags.includes(tag) ? "active" : ""
+                      }`}
+                      disabled={feedbackSubmitted}
+                      onClick={() => handleToggleFeedbackTag(tag)}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+                <div className="agentic-feedback-actions">
+                  <button
+                    type="button"
+                    className={`agentic-select-btn ${
+                      feedbackRating === "up" ? "active" : ""
+                    }`}
+                    disabled={feedbackSubmitted || submittingFeedback}
+                    onClick={() => handleSendFeedback("up")}
+                  >
+                    Helpful Plan
+                  </button>
+                  <button
+                    type="button"
+                    className={`agentic-revoke-btn ${
+                      feedbackRating === "down" ? "active" : ""
+                    }`}
+                    disabled={feedbackSubmitted || submittingFeedback}
+                    onClick={() => handleSendFeedback("down")}
+                  >
+                    Needs Work
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </section>
         </div>
       ) : null}

@@ -29,12 +29,18 @@ const BrandHeader = () => {
 
         <nav className="brand-nav" aria-label="Primary navigation">
           <Link
-            to="/fill-details"
+            to="/"
             className={`brand-nav-link ${
-              location.pathname === "/fill-details" ? "active" : ""
+              location.pathname === "/" ||
+              location.pathname.startsWith("/explore") ||
+              location.pathname.startsWith("/chat") ||
+              location.pathname.startsWith("/itinerary") ||
+              location.pathname.startsWith("/planner")
+                ? "active"
+                : ""
             }`}
           >
-            Trip Studio
+            Planner
           </Link>
           <Link
             to="/saved-trips"
@@ -44,11 +50,6 @@ const BrandHeader = () => {
           >
             Saved Trips
           </Link>
-          {location.pathname === "/" ? (
-            <a href="#booking-guide" className="brand-nav-link">
-              Booking Guide
-            </a>
-          ) : null}
           {user ? (
             <Link
               aria-label="Open saved trips"

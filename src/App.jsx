@@ -6,10 +6,9 @@ import Loading from "./components/Common/Loading/index.jsx";
 import RouteErrorBoundary from "./components/RouteErrorBoundary/index.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 
-const IntroScreen = lazy(() => import("./components/IntroScreen"));
-const MainScreen = lazy(() => import("./components/MainScreen"));
 const ItineraryScreen = lazy(() => import("./components/ItineraryScreen"));
 const SavedTripsScreen = lazy(() => import("./components/SavedTripsScreen/index.jsx"));
+const PlannerWorkspace = lazy(() => import("./components/PlannerWorkspace/index.jsx"));
 const NotFoundScreen = lazy(() => import("./components/NotFoundScreen/index.jsx"));
 
 const withSuspense = (element) => (
@@ -20,17 +19,42 @@ function App() {
   const router = createBrowserRouter([
     {
       path: "/",
-      element: withSuspense(<IntroScreen />),
+      element: withSuspense(<PlannerWorkspace />),
       errorElement: <RouteErrorBoundary />,
     },
     {
-      path: "/fill-details",
-      element: withSuspense(<MainScreen />),
+      path: "/explore",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/chat",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/itinerary",
+      element: withSuspense(<PlannerWorkspace />),
       errorElement: <RouteErrorBoundary />,
     },
     {
       path: "/your-itinerary",
       element: withSuspense(<ItineraryScreen />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/planner",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/planner/explore",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/planner/itinerary",
+      element: withSuspense(<PlannerWorkspace />),
       errorElement: <RouteErrorBoundary />,
     },
     {

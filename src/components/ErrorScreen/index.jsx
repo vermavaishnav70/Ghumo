@@ -17,12 +17,9 @@ const ErrorScreen = ({ errorMessage }) => {
             {errorMessage || "Something unexpected interrupted your trip request."}
           </p>
           <div className="error-actions">
-            <Link to="/fill-details" className="error-btn-primary">
-              <span>Return to Trip Studio</span>
+            <Link to="/" className="error-btn-primary">
+              <span>Return to Planner</span>
               <ArrowRightIcon size={15} />
-            </Link>
-            <Link to="/" className="error-btn-secondary">
-              Back to Home
             </Link>
           </div>
         </div>

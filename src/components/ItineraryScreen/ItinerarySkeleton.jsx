@@ -2,12 +2,18 @@ import BrandHeader from "../Common/BrandHeader/index.jsx";
 import SkeletonBlock from "../Common/SkeletonBlock/index.jsx";
 import "./style.css";
 
-const ItinerarySkeleton = () => {
+const ItinerarySkeleton = ({ liveStep = "" }) => {
   return (
     <div className="itinerary-screen">
       <BrandHeader />
       <div className="itinerary-toolbar">
         <div className="itinerary-toolbar-copy">
+          {liveStep ? (
+            <div className="itinerary-live-step-pill" role="status">
+              <span className="itinerary-support-tab-active-dot loading" />
+              <span>Agent Progress: {liveStep}</span>
+            </div>
+          ) : null}
           <SkeletonBlock className="itinerary-skeleton-title" />
           <SkeletonBlock className="itinerary-skeleton-subtitle" />
         </div>

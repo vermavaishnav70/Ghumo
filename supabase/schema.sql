@@ -152,3 +152,40 @@ create policy "Users can manage messages of their own itineraries"
         and itineraries.user_id = auth.uid()
     )
   );
+
+-- =========================
+-- HITL FEEDBACK LOGGING
+-- =========================
+
+create table if not exists public.trip_feedback (
+  id text primary key,
+  user_id uuid references auth.users (id) on delete set null,
+  request_id text,
+  thread_id text,
+  destination text not null,
+  rating text not null check (rating in ('up', 'down')),
+  reason_tags jsonb not null default '[]'::jsonb,
+  comment text,
+  overrode_flight boolean not null default false,
+  overrode_stay boolean not null default false,
+  overrode_transport boolean not null default false,
+  approved_booking boolean,
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists trip_feedback_created_at_idx
+  on public.trip_feedback (created_at desc);
+
+alter table public.trip_feedback enable row level security;
+
+drop policy if exists "Anyone can insert trip feedback" on public.trip_feedback;
+create policy "Anyone can insert trip feedback"
+  on public.trip_feedback
+  for insert
+  with check (user_id is null or auth.uid() = user_id);
+
+drop policy if exists "Users can view their own trip feedback" on public.trip_feedback;
+create policy "Users can view their own trip feedback"
+  on public.trip_feedback
+  for select
+  using (auth.uid() = user_id);

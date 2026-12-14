@@ -4,6 +4,12 @@ import httpx
 
 from app.schemas.trips import TripPlanRequest
 from app.schemas.weather import WeatherForecast
+from app.services.cache import (
+    TTL_WEATHER_FORECAST,
+    TTL_WEATHER_GEOCODE,
+    TTLCache,
+    make_cache_key,
+)
 
 
 WEATHER_CODE_MAP = {
@@ -34,29 +40,58 @@ class WeatherServiceError(Exception):
 
 
 class WeatherService:
+    def __init__(self, cache: TTLCache | None = None) -> None:
+        self._cache = cache
+
     async def get_weather_for_trip(self, request: TripPlanRequest) -> WeatherForecast | None:
         if request.trip_start is None:
             return None
 
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            geocode_response = await client.get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                params={
-                    "name": request.destination,
-                    "count": 1,
-                    "language": "en",
-                    "format": "json",
-                },
-            )
-            if geocode_response.status_code != 200:
-                raise WeatherServiceError("Unable to reach the weather location service.")
+        forecast_key = make_cache_key(
+            "weather_forecast",
+            {
+                "destination": request.destination.strip().lower(),
+                "start": request.trip_start.isoformat(),
+                "days": request.number_of_days,
+            },
+        )
+        if self._cache is not None:
+            cached_forecast = self._cache.get(forecast_key)
+            if isinstance(cached_forecast, dict):
+                return WeatherForecast.model_validate(cached_forecast)
 
-            geocode_data = geocode_response.json()
-            place = (geocode_data.get("results") or [None])[0]
-            if not place:
-                raise WeatherServiceError(
-                    f"No weather location match found for {request.destination}."
+        geo_key = make_cache_key(
+            "weather_geocode",
+            {"destination": request.destination.strip().lower()},
+        )
+        place: dict | None = None
+        if self._cache is not None:
+            cached_place = self._cache.get(geo_key)
+            if isinstance(cached_place, dict):
+                place = cached_place
+
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            if place is None:
+                geocode_response = await client.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={
+                        "name": request.destination,
+                        "count": 1,
+                        "language": "en",
+                        "format": "json",
+                    },
                 )
+                if geocode_response.status_code != 200:
+                    raise WeatherServiceError("Unable to reach the weather location service.")
+
+                geocode_data = geocode_response.json()
+                place = (geocode_data.get("results") or [None])[0]
+                if not place:
+                    raise WeatherServiceError(
+                        f"No weather location match found for {request.destination}."
+                    )
+                if self._cache is not None:
+                    self._cache.set(geo_key, place, TTL_WEATHER_GEOCODE)
 
             forecast_response = await client.get(
                 "https://api.open-meteo.com/v1/forecast",
@@ -81,7 +116,7 @@ class WeatherService:
         highs = daily_data.get("temperature_2m_max", [])
         lows = daily_data.get("temperature_2m_min", [])
 
-        return WeatherForecast.model_validate(
+        forecast = WeatherForecast.model_validate(
             {
                 "location": f"{request.destination}, {place['country_code']}",
                 "daily": [
@@ -97,6 +132,13 @@ class WeatherService:
                 ],
             }
         )
+        if self._cache is not None:
+            self._cache.set(
+                forecast_key,
+                forecast.model_dump(mode="json"),
+                TTL_WEATHER_FORECAST,
+            )
+        return forecast
 
     async def summarize_weather_for_trip(self, request: TripPlanRequest) -> str:
         forecast = await self.get_weather_for_trip(request)

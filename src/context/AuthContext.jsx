@@ -57,32 +57,36 @@ export const AuthProvider = ({ children }) => {
       session,
       user: session?.user || null,
       accessToken: session?.access_token || null,
-      async signInWithOtp(email) {
+      async signInWithOtp(email, redirectTo = null) {
         const supabase = await getSupabaseClient();
         if (!supabase) {
           throw new Error("Supabase auth is not configured.");
         }
 
+        const targetUrl =
+          redirectTo || `${window.location.origin}${window.location.pathname}`;
         const { error } = await supabase.auth.signInWithOtp({
           email,
           options: {
-            emailRedirectTo: `${window.location.origin}/saved-trips`,
+            emailRedirectTo: targetUrl,
           },
         });
         if (error) {
           throw error;
         }
       },
-      async signInWithGoogle() {
+      async signInWithGoogle(redirectTo = null) {
         const supabase = await getSupabaseClient();
         if (!supabase) {
           throw new Error("Supabase auth is not configured.");
         }
 
+        const targetUrl =
+          redirectTo || `${window.location.origin}${window.location.pathname}`;
         const { error } = await supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
-            redirectTo: `${window.location.origin}/saved-trips`,
+            redirectTo: targetUrl,
           },
         });
         if (error) {

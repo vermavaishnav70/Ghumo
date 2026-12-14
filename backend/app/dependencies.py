@@ -8,8 +8,11 @@ from app.core.logging import get_logger, log_event
 from app.schemas.auth import AuthenticatedUser
 from app.services.orchestrator import TripPlanningOrchestrator
 from app.services.auth import AuthServiceError, SupabaseAuthService
+from app.services.cache import get_app_cache
+from app.services.duffel_client import DuffelClient
+from app.services.feedback_store import FeedbackStore
 from app.services.itinerary_store import SupabaseItineraryStore
-from app.services.providers.factory import build_provider_chain
+from app.services.providers.factory import build_routed_provider_chains
 from app.services.weather import WeatherService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -23,16 +26,35 @@ def get_settings() -> Settings:
 @lru_cache(maxsize=1)
 def get_orchestrator() -> TripPlanningOrchestrator:
     settings = get_settings()
-    providers = build_provider_chain(settings)
+    tier_providers = build_routed_provider_chains(settings)
+    cache = get_app_cache(settings.cache_db_path)
+    duffel_client = (
+        DuffelClient(access_token=settings.duffel_access_token)
+        if settings.duffel_access_token
+        else None
+    )
     return TripPlanningOrchestrator(
-        providers=providers,
-        weather_service=WeatherService(),
+        tier_providers=tier_providers,
+        weather_service=WeatherService(cache=cache),
+        cache=cache,
+        duffel_client=duffel_client,
+        checkpoint_db_path=settings.checkpoint_db_path,
     )
 
 
 @lru_cache(maxsize=1)
 def get_weather_service() -> WeatherService:
-    return WeatherService()
+    settings = get_settings()
+    return WeatherService(cache=get_app_cache(settings.cache_db_path))
+
+
+@lru_cache(maxsize=1)
+def get_feedback_store() -> FeedbackStore:
+    settings = get_settings()
+    return FeedbackStore(
+        supabase_url=settings.supabase_url,
+        supabase_anon_key=settings.supabase_anon_key,
+    )
 
 
 @lru_cache(maxsize=1)

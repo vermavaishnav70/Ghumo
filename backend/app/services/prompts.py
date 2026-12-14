@@ -1,27 +1,43 @@
+from functools import lru_cache
 import json
 
-from app.schemas.trips import ProviderTripPlanData, TripEditRequest, TripPlanData, TripPlanRequest
+from app.prompts.registry import get_prompt
+from app.schemas.trips import ProviderTripPlanData, TripEditRequest, TripPlanRequest
+
+SYSTEM_INSTRUCTION = get_prompt("planner").system
 
 
-SYSTEM_INSTRUCTION = """
-You are a senior AI travel planner.
-Generate personalized, realistic, and budget-aware itineraries.
-Return valid JSON only, with no markdown fences or commentary.
-Every activity must include a specific time, destination-relevant place, price,
-duration, and short explanation.
-""".strip()
+def get_system_instruction(task: str = "planner") -> tuple[str, str]:
+    """Return immutable system prompt text and versioned registry identifier."""
+    template = get_prompt(task)
+    return template.system, template.version_ref
+
+
+@lru_cache(maxsize=1)
+def _canonical_provider_schema_json() -> str:
+    return json.dumps(
+        ProviderTripPlanData.model_json_schema(),
+        separators=(",", ":"),
+        sort_keys=True,
+    )
 
 
 def build_trip_prompt(request: TripPlanRequest, weather_summary: str = "") -> str:
-    schema = json.dumps(ProviderTripPlanData.model_json_schema(), separators=(",", ":"))
+    """Build static-first prompt so provider KV prefix caching hits across trips."""
+    template = get_prompt("planner")
+    schema = _canonical_provider_schema_json()
     trip_start = request.trip_start.isoformat() if request.trip_start else "Flexible"
 
+    # STATIC PREFIX FIRST (byte-identical across requests for Gemini/Groq prefix caching)
     sections = [
-        "Plan a multi-day trip itinerary.\n"
-        f"Destination: {request.destination}\n"
-        f"Number of days: {request.number_of_days}\n"
-        f"Trip start: {trip_start}\n"
-        f"Itinerary style: {request.itinerary_type}\n"
+        "Plan a multi-day trip itinerary.\n\n",
+        f"{template.rules}\n\n",
+        f"JSON schema: {schema}\n\n",
+        "--- Trip Specification (Dynamic Request Data) ---\n",
+        f"Destination: {request.destination}\n",
+        f"Number of days: {request.number_of_days}\n",
+        f"Trip start: {trip_start}\n",
+        f"Itinerary style: {request.itinerary_type}\n",
         f"Budget: {request.budget}\n",
     ]
 
@@ -30,63 +46,54 @@ def build_trip_prompt(request: TripPlanRequest, weather_summary: str = "") -> st
     if request.travelers and request.travelers > 1:
         sections.append(f"Travelers: {request.travelers}\n")
     if request.budget_amount:
-        sections.append(f"Target budget USD: ${request.budget_amount}\n")
+        sections.append(f"Target budget ({request.currency}): {request.budget_amount}\n")
+    elif request.currency and request.currency != "USD":
+        sections.append(f"Preferred currency: {request.currency}\n")
     if request.preferences:
-        sections.append(f"Preferences: {', '.join(request.preferences)}\n")
-    if request.natural_language_query:
-        sections.append(f"User brief: {request.natural_language_query}\n")
-
+        sections.append(f"Preferences: {', '.join(sorted(request.preferences))}\n")
     if weather_summary:
         sections.append(f"Weather context: {weather_summary}\n")
-
-    sections.append(
-        "\n"
-        "Rules:\n"
-        "- Return JSON only.\n"
-        "- Match the JSON schema exactly.\n"
-        '- Use a top-level object with an "itinerary" array.\n'
-        "- Include 4 to 5 activities for each day.\n"
-        '- Prefer day labels like "Day 1", "Day 2", and so on.\n'
-        "- Prices must be integers and use 0 when unknown.\n"
-        "- Make activity timing feel realistic for local travel.\n"
-        "- Keep descriptions concise and practical.\n\n"
-        f"JSON schema: {schema}"
-    )
+    if request.natural_language_query:
+        sections.append(f"User brief: {request.natural_language_query}\n")
 
     return "".join(sections)
 
 
 def build_trip_edit_prompt(request: TripEditRequest, weather_summary: str = "") -> str:
+    """Build static-first edit prompt, stripping volatile timestamps and booking blobs."""
+    template = get_prompt("editor")
+    schema = _canonical_provider_schema_json()
+
+    # Strip volatile fields (flights, stays, validated_at, fetched_at, guardrail_report)
+    # so only the stable day-by-day itinerary enters the edit prefix.
+    slim_itinerary = {
+        "itinerary": [
+            day.model_dump(mode="json") for day in request.current_itinerary.itinerary
+        ]
+    }
     current_itinerary_json = json.dumps(
-        request.current_itinerary.model_dump(mode="json"),
+        slim_itinerary,
         separators=(",", ":"),
+        sort_keys=True,
     )
     trip_request_json = json.dumps(
         request.trip_request.model_dump(mode="json"),
         separators=(",", ":"),
+        sort_keys=True,
     )
-    schema = json.dumps(ProviderTripPlanData.model_json_schema(), separators=(",", ":"))
 
+    # STATIC PREFIX FIRST, LEAST VOLATILE -> MOST VOLATILE LAST
     sections = [
-        "Edit an existing trip itinerary.\n",
+        "Edit an existing trip itinerary.\n\n",
+        f"{template.rules}\n\n",
+        f"JSON schema: {schema}\n\n",
+        "--- Trip Edit Context ---\n",
         f"Original trip request: {trip_request_json}\n",
         f"Current itinerary JSON: {current_itinerary_json}\n",
-        f"User edit request: {request.message}\n",
     ]
 
     if weather_summary:
         sections.append(f"Weather context: {weather_summary}\n")
 
-    sections.append(
-        "\nRules:\n"
-        "- Return JSON only.\n"
-        "- Match the JSON schema exactly.\n"
-        '- Use a top-level object with an "itinerary" array.\n'
-        "- Preserve unaffected days and activities whenever possible.\n"
-        "- Apply the user's request faithfully.\n"
-        "- Keep times realistic and prices as integers.\n"
-        "- Use 0 when a price is unknown.\n\n"
-        f"JSON schema: {schema}"
-    )
-
+    sections.append(f"User edit request: {request.message}\n")
     return "".join(sections)

@@ -17,12 +17,12 @@ const NotFoundScreen = () => {
             The route or saved trip folio you are looking for does not exist or may have been removed.
           </p>
           <div className="not-found-actions">
-            <Link className="not-found-btn primary" to="/fill-details">
-              <span>Plan a Trip</span>
+            <Link className="not-found-btn primary" to="/">
+              <span>Open Planner</span>
               <ArrowRightIcon size={15} />
             </Link>
-            <Link className="not-found-btn secondary" to="/">
-              Back to Home
+            <Link className="not-found-btn secondary" to="/saved-trips">
+              Saved Trips
             </Link>
           </div>
         </div>

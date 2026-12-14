@@ -7,6 +7,15 @@ import httpx
 from langchain_core.tools import tool
 
 from app.core.config import get_settings
+from app.services.cache import TTL_TAVILY, TTLCache, make_cache_key
+from app.services.duffel_client import DuffelClient
+from app.services.external_tools import discover_osm_places, get_fx_rate
+from app.services.extractor import ExtractedWebFacts
+from app.services.guardrails import (
+    QuarantinedSource,
+    ToolCallBudget,
+    sanitize_untrusted_web_content,
+)
 from app.schemas.trips import (
     BookingAssistanceState,
     BookingLinkItem,
@@ -110,7 +119,25 @@ def resolve_budget_target(request: TripPlanRequest) -> int:
     return (per_day_base * request.number_of_days + base_flight) * max(request.travelers, 1)
 
 
-async def _query_tavily_live_context(query: str, api_key: str) -> list[dict]:
+async def _query_tavily_live_context(
+    query: str,
+    api_key: str,
+    *,
+    budget: ToolCallBudget | None = None,
+    cache: TTLCache | None = None,
+) -> list[QuarantinedSource]:
+    cache_key = make_cache_key("tavily", {"query": query.strip().lower()})
+    if cache is not None:
+        cached_raw = cache.get(cache_key)
+        if isinstance(cached_raw, list):
+            # Cache hit preserves Tavily free-tier credits (0 credits spent).
+            return sanitize_untrusted_web_content(cached_raw, budget=budget)
+
+    if budget is not None:
+        budget.assert_tool_allowed("research", "tavily_search")
+        if not budget.consume_tool_call("tavily_search") or not budget.consume_tavily_credit():
+            return []
+
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             response = await client.post(
@@ -124,31 +151,78 @@ async def _query_tavily_live_context(query: str, api_key: str) -> list[dict]:
             )
             if response.status_code == 200:
                 payload = response.json()
-                return payload.get("results") or []
+                raw_results = payload.get("results") or []
+                if cache is not None and raw_results:
+                    cache.set(cache_key, raw_results, TTL_TAVILY)
+                return sanitize_untrusted_web_content(raw_results, budget=budget)
     except Exception:  # noqa: BLE001
         return []
     return []
 
 
-async def discover_flights(request: TripPlanRequest) -> list[FlightOption]:
+async def discover_web_context(
+    request: TripPlanRequest,
+    *,
+    budget: ToolCallBudget | None = None,
+    cache: TTLCache | None = None,
+) -> list[QuarantinedSource]:
     settings = get_settings()
+    if not settings.tavily_api_key:
+        return []
+    return await _query_tavily_live_context(
+        f"{request.destination} hotels boutique stay nightly price usd free cancellation",
+        settings.tavily_api_key,
+        budget=budget,
+        cache=cache,
+    )
+
+
+async def discover_flights(
+    request: TripPlanRequest,
+    *,
+    budget: ToolCallBudget | None = None,
+    duffel_client: DuffelClient | None = None,
+    cache: TTLCache | None = None,
+) -> list[FlightOption]:
+    settings = get_settings()
+    if budget is not None:
+        budget.assert_tool_allowed("research", "discover_flights")
+        budget.consume_tool_call("discover_flights")
+
+    active_duffel = duffel_client or (
+        DuffelClient(access_token=settings.duffel_access_token)
+        if settings.duffel_access_token
+        else None
+    )
+    if active_duffel is not None and active_duffel.is_configured:
+        if budget is not None:
+            budget.assert_tool_allowed("research", "duffel_search")
+            budget.consume_tool_call("duffel_search")
+        duffel_offers = await active_duffel.search_offers(request, cache=cache)
+        if duffel_offers:
+            return duffel_offers
+
     origin = (request.origin or "New Delhi (DEL)").strip()
     destination = request.destination.strip()
     travelers = max(request.travelers, 1)
+    now = datetime.now(tz=timezone.utc)
     start_str = (
         request.trip_start.isoformat()
         if request.trip_start
         else (date.today() + timedelta(days=21)).isoformat()
     )
 
-    live_results: list[dict] = []
+    live_results: list[QuarantinedSource] = []
     if settings.tavily_api_key:
         live_results = await _query_tavily_live_context(
             f"flights from {origin} to {destination} {start_str} price duration",
             settings.tavily_api_key,
+            budget=budget,
+            cache=cache,
         )
 
-    has_live_api = bool(live_results or settings.amadeus_client_id or settings.serpapi_api_key)
+    # Honesty guardrail: Tavily web snippets are context estimates, NEVER live GDS/Duffel fare verification.
+    has_web_context = any(not item.injection_detected for item in live_results)
     seed = _stable_offset(f"{origin}:{destination}:{request.budget}", 90)
     tier_multiplier = {"Low": 0.78, "Medium": 1.0, "High": 1.65}[request.budget]
 
@@ -162,10 +236,14 @@ async def discover_flights(request: TripPlanRequest) -> list[FlightOption]:
     kayak_url = f"https://www.kayak.com/flights?q={q_flight}"
 
     cabin = "Business / Premium" if request.budget == "High" else "Economy"
-    source_tag = "Tavily Live Travel Search + Google Flights" if has_live_api else "Google Flights / Route Estimator"
+    source_tag = (
+        "Tavily Web Context + Google Flights Handoff"
+        if has_web_context
+        else "Google Flights / Route Estimator"
+    )
     verification_note = (
-        "Live search index matched route schedule and fare bucket."
-        if has_live_api
+        "Estimated market fare informed by quarantined web search context; confirm live seat inventory and final fare on provider page."
+        if has_web_context
         else "Estimated market fare based on route distance and season; verify live seat inventory on provider page."
     )
 
@@ -191,7 +269,9 @@ async def discover_flights(request: TripPlanRequest) -> list[FlightOption]:
             fit_reason="Fastest nonstop arrival maximizing Day 1 itinerary time with checked luggage included.",
             source_name=source_tag,
             booking_url=google_flights_url,
-            verified=has_live_api,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=verification_note,
             recommended=request.budget != "Low",
         ),
@@ -216,7 +296,9 @@ async def discover_flights(request: TripPlanRequest) -> list[FlightOption]:
             fit_reason="Lowest total airfare that preserves budget for destination activities and stays.",
             source_name="Skyscanner Fare Aggregator",
             booking_url=skyscanner_url,
-            verified=has_live_api,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=verification_note,
             recommended=request.budget == "Low",
         ),
@@ -241,19 +323,43 @@ async def discover_flights(request: TripPlanRequest) -> list[FlightOption]:
             fit_reason="Full refund flexibility and generous baggage allowance for stress-free scheduling.",
             source_name="Kayak Flexible Fares",
             booking_url=kayak_url,
-            verified=has_live_api,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=verification_note,
             recommended=False,
         ),
     ]
 
 
-async def discover_stays(request: TripPlanRequest) -> list[StayOption]:
-    settings = get_settings()
+async def discover_stays(
+    request: TripPlanRequest,
+    *,
+    budget: ToolCallBudget | None = None,
+    cache: TTLCache | None = None,
+    extracted_facts: ExtractedWebFacts | None = None,
+    use_osm: bool = False,
+) -> list[StayOption]:
+    if budget is not None:
+        budget.assert_tool_allowed("research", "discover_stays")
+        budget.consume_tool_call("discover_stays")
+
     destination = request.destination.strip()
     nights = max(request.number_of_days, 1)
+    now = datetime.now(tz=timezone.utc)
     seed = _stable_offset(f"stay:{destination}:{request.itinerary_type}:{request.budget}", 70)
-    has_live_api = bool(settings.tavily_api_key or settings.amadeus_client_id or settings.serpapi_api_key)
+
+    osm_hotels = []
+    if use_osm:
+        if budget is not None:
+            budget.assert_tool_allowed("research", "overpass_places")
+            budget.consume_tool_call("overpass_places")
+        osm_places = await discover_osm_places(destination, cache=cache)
+        osm_hotels = [
+            p
+            for p in osm_places
+            if p.category in {"hotel", "hostel", "guest_house", "apartment"}
+        ]
 
     nightly_map = {
         "Low": (58 + (seed % 20), 42 + (seed % 15), 76 + (seed % 20)),
@@ -262,22 +368,45 @@ async def discover_stays(request: TripPlanRequest) -> list[StayOption]:
     }
     n_prime, n_value, n_lux = nightly_map[request.budget]
 
+    if extracted_facts and extracted_facts.price_range_usd:
+        low_p, high_p = extracted_facts.price_range_usd
+        mid_p = max(25, (low_p + high_p) // 2)
+        if request.budget == "Medium":
+            n_prime = mid_p
+
     q_stay = quote_plus(f"{destination} {request.itinerary_type} hotels")
     booking_url = f"https://www.booking.com/searchresults.html?ss={q_stay}"
     google_hotels_url = f"https://www.google.com/travel/search?q={q_stay}"
 
-    note = (
-        "Live rate and cancellation policy cross-checked against aggregator listing."
-        if has_live_api
-        else "Rate estimated from seasonal neighborhood averages; taxes and local resort fees verified at checkout."
+    ext_source_url = (
+        extracted_facts.source_urls[0]
+        if extracted_facts and extracted_facts.source_urls
+        else None
     )
+    note = (
+        "Estimated nightly range informed by quarantined web context & OpenStreetMap venue data; confirm live room availability on provider page."
+        if (osm_hotels or ext_source_url)
+        else "Rate estimated from seasonal neighborhood averages; taxes, availability, and resort fees must be confirmed on provider page."
+    )
+
+    prime_name = osm_hotels[0].name if len(osm_hotels) > 0 else f"The {destination} Atelier & Suites"
+    prime_osm_id = osm_hotels[0].osm_id if len(osm_hotels) > 0 else None
+    prime_hood = (
+        osm_hotels[0].neighborhood
+        if len(osm_hotels) > 0 and osm_hotels[0].neighborhood
+        else f"Central {destination} Cultural District"
+    )
+    value_name = osm_hotels[1].name if len(osm_hotels) > 1 else f"MetroQuarter {destination} Residence"
+    value_osm_id = osm_hotels[1].osm_id if len(osm_hotels) > 1 else None
+    lux_name = osm_hotels[2].name if len(osm_hotels) > 2 else f"Grand {destination} Sanctuary & Spa"
+    lux_osm_id = osm_hotels[2].osm_id if len(osm_hotels) > 2 else None
 
     return [
         StayOption(
             id="stay-central-curated",
-            name=f"The {destination} Atelier & Suites",
+            name=prime_name,
             property_type="Boutique Hotel" if request.budget != "Low" else "Design Poshtel & Suites",
-            neighborhood=f"Central {destination} Cultural District",
+            neighborhood=prime_hood,
             rating=4.7,
             price_per_night=n_prime,
             total_price=n_prime * nights,
@@ -287,15 +416,19 @@ async def discover_stays(request: TripPlanRequest) -> list[StayOption]:
             amenities=["High-speed Wi-Fi", "Breakfast included", "24h Concierge", "Transit access (3 min walk)"],
             fit_score=96,
             fit_reason=f"Centrally located for {request.itinerary_type.lower()} stops with free 48h cancellation.",
-            source_name="Booking.com Verified Partner",
+            source_name="OpenStreetMap + Booking.com Handoff" if prime_osm_id else "Booking.com Handoff Estimate",
             booking_url=booking_url,
-            verified=has_live_api,
+            source_url=ext_source_url,
+            osm_id=prime_osm_id,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=note,
             recommended=True,
         ),
         StayOption(
             id="stay-smart-value",
-            name=f"MetroQuarter {destination} Residence",
+            name=value_name,
             property_type="Aparthotel / Studio",
             neighborhood=f"{destination} Transit Hub & Market Quarter",
             rating=4.4,
@@ -307,15 +440,19 @@ async def discover_stays(request: TripPlanRequest) -> list[StayOption]:
             amenities=["Kitchenette", "Self check-in", "Laundry", "Co-working lounge"],
             fit_score=91 if request.budget == "Low" else 85,
             fit_reason="Best per-night value near express transit lines with self-catering flexibility.",
-            source_name="Google Hotels",
+            source_name="OpenStreetMap + Google Hotels Handoff" if value_osm_id else "Google Hotels Handoff",
             booking_url=google_hotels_url,
-            verified=has_live_api,
+            source_url=ext_source_url,
+            osm_id=value_osm_id,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=note,
             recommended=False,
         ),
         StayOption(
             id="stay-signature-retreat",
-            name=f"Grand {destination} Sanctuary & Spa",
+            name=lux_name,
             property_type="Luxury Resort & Spa" if request.budget == "High" else "Upscale Full-Service Hotel",
             neighborhood=f"{destination} Waterfront / Scenic Quarter",
             rating=4.9,
@@ -327,19 +464,32 @@ async def discover_stays(request: TripPlanRequest) -> list[StayOption]:
             amenities=["Spa & Pool", "Rooftop Dining", "Airport Shuttle", "Evening Lounge"],
             fit_score=94 if request.budget == "High" else 80,
             fit_reason="Top-rated guest experience with flexible 24h cancellation and wellness amenities.",
-            source_name="Booking.com Premier",
+            source_name="OpenStreetMap + Booking.com Handoff" if lux_osm_id else "Booking.com Handoff Estimate",
             booking_url=booking_url,
-            verified=has_live_api,
+            source_url=ext_source_url,
+            osm_id=lux_osm_id,
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note=note,
             recommended=False,
         ),
     ]
 
 
-async def discover_transport(request: TripPlanRequest) -> list[TransportOption]:
+async def discover_transport(
+    request: TripPlanRequest,
+    *,
+    budget: ToolCallBudget | None = None,
+) -> list[TransportOption]:
+    if budget is not None:
+        budget.assert_tool_allowed("research", "discover_transport")
+        budget.consume_tool_call("discover_transport")
+
     destination = request.destination.strip()
     days = max(request.number_of_days, 1)
     travelers = max(request.travelers, 1)
+    now = datetime.now(tz=timezone.utc)
     q_trans = quote_plus(f"{destination} local transport pass and airport transfer")
     rome2rio_url = f"https://www.rome2rio.com/s/{quote_plus(destination)}"
     transit_url = f"https://www.google.com/maps/search/{q_trans}"
@@ -360,10 +510,12 @@ async def discover_transport(request: TripPlanRequest) -> list[TransportOption]:
             cancellation_terms="Unused digital passes refundable prior to activation",
             fit_score=93 if request.budget != "High" else 84,
             fit_reason="Fastest way to bypass city traffic while keeping daily transit costs predictable.",
-            source_name="Rome2Rio & Official Transit Tariff",
+            source_name="Rome2Rio Transit Estimate",
             booking_url=rome2rio_url,
-            verified=True,
-            verification_note="Published municipal transit tariff schedule.",
+            verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
+            verification_note="Estimated municipal transit tariff; confirm local pass fare on provider page.",
             recommended=request.budget != "High",
         ),
         TransportOption(
@@ -380,6 +532,8 @@ async def discover_transport(request: TripPlanRequest) -> list[TransportOption]:
             source_name="Local Mobility Estimator",
             booking_url=transit_url,
             verified=False,
+            trust_level="ESTIMATED",
+            fetched_at=now,
             verification_note="Dynamic surge pricing may vary during peak rush hours.",
             recommended=False,
         ),
@@ -397,6 +551,8 @@ async def discover_transport(request: TripPlanRequest) -> list[TransportOption]:
             source_name="Rome2Rio / Transfer Partners",
             booking_url=rome2rio_url,
             verified=False,
+            trust_level="HANDOFF",
+            fetched_at=now,
             verification_note="Subject to vehicle class availability and overtime hourly rates.",
             recommended=request.budget == "High",
         ),
@@ -480,8 +636,17 @@ def compute_cost_breakdown(
     selected_flight_id: str | None,
     selected_stay_id: str | None,
     selected_transport_id: str | None,
+    *,
+    fx_rate: float = 1.0,
+    fx_fetched_at: datetime | None = None,
+    target_currency: str | None = None,
 ) -> CostBreakdown:
     travelers = max(request.travelers, 1)
+    display_currency = (target_currency or request.currency or "USD").strip().upper()
+    rate = fx_rate if fx_rate > 0 and display_currency != "USD" else 1.0
+    if rate == 1.0 and display_currency != "USD" and fx_fetched_at is None:
+        display_currency = "USD"
+
     selected_flight = next(
         (f for f in flights if f.id == selected_flight_id),
         flights[0] if flights else None,
@@ -495,17 +660,20 @@ def compute_cost_breakdown(
         transport_options[0] if transport_options else None,
     )
 
-    flights_total = selected_flight.total_price if selected_flight else 0
-    stays_total = selected_stay.total_price if selected_stay else 0
-    transport_total = selected_transport.estimated_cost if selected_transport else 0
+    def _conv(amount_usd: int) -> int:
+        return int(round(amount_usd * rate))
+
+    flights_total = _conv(selected_flight.total_price if selected_flight else 0)
+    stays_total = _conv(selected_stay.total_price if selected_stay else 0)
+    transport_total = _conv(selected_transport.estimated_cost if selected_transport else 0)
     activities_per_person = sum(
         activity.price for day in itinerary_days for activity in day.activities
     )
-    activities_total = activities_per_person * travelers
+    activities_total = _conv(activities_per_person * travelers)
 
     estimated_total = flights_total + stays_total + transport_total + activities_total
     per_person_total = int(round(estimated_total / travelers))
-    budget_target = resolve_budget_target(request)
+    budget_target = _conv(resolve_budget_target(request))
     within_budget = estimated_total <= budget_target
 
     exclusions = [
@@ -515,16 +683,22 @@ def compute_cost_breakdown(
         "Airline seat selection and overweight baggage fees beyond standard cabin allowance",
     ]
     pricing_notes = [
-        f"Calculated for {travelers} traveler(s) over {request.number_of_days} day(s) in USD.",
+        f"Calculated for {travelers} traveler(s) over {request.number_of_days} day(s) in {display_currency}.",
         (
-            f"Estimated total (${estimated_total:,}) is within your ${budget_target:,} target budget."
+            f"Estimated total ({display_currency} {estimated_total:,}) is within your {display_currency} {budget_target:,} target budget."
             if within_budget
-            else f"Estimated total (${estimated_total:,}) exceeds target (${budget_target:,}) by ${estimated_total - budget_target:,}; consider switching to the Value Saver flight or Aparthotel stay."
+            else f"Estimated total ({display_currency} {estimated_total:,}) exceeds target ({display_currency} {budget_target:,}) by {display_currency} {estimated_total - budget_target:,}; consider switching to the Value Saver flight or Aparthotel stay."
         ),
     ]
+    if display_currency != "USD" and fx_fetched_at is not None:
+        pricing_notes.append(
+            f"Converted from USD at live Frankfurter FX rate 1 USD = {rate:.4f} {display_currency}."
+        )
 
     return CostBreakdown(
-        currency="USD",
+        currency=display_currency,
+        fx_rate_from_usd=rate,
+        fx_fetched_at=fx_fetched_at,
         flights_total=flights_total,
         stays_total=stays_total,
         transport_total=transport_total,
@@ -547,6 +721,8 @@ def validate_trip_options(
     transport_options: list[TransportOption],
     cost_breakdown: CostBreakdown,
     weather_available: bool = False,
+    *,
+    extra_flags: list[str] | None = None,
 ) -> ValidationReport:
     items: list[ValidationItem] = []
 
@@ -558,12 +734,17 @@ def validate_trip_options(
     )
 
     if selected_flight:
+        flight_label = (
+            "Duffel Sandbox Test Fare"
+            if selected_flight.verified and selected_flight.is_test_mode
+            else ("Live Index Verified" if selected_flight.verified else "Estimated Fare — Verify Live")
+        )
         items.append(
             ValidationItem(
                 category="Flight",
                 item_name=f"{selected_flight.airline} ({selected_flight.flight_number})",
                 verified=selected_flight.verified,
-                status_label="Live Index Verified" if selected_flight.verified else "Estimated Fare — Verify Live",
+                status_label=flight_label,
                 detail=f"{selected_flight.verification_note} Policy: {selected_flight.cancellation_terms}",
                 source=selected_flight.source_name,
             )
@@ -611,7 +792,11 @@ def validate_trip_options(
     verified_count = sum(1 for item in items if item.verified)
     unverified_count = len(items) - verified_count
 
-    flags: list[str] = []
+    flags: list[str] = list(extra_flags or [])
+    if selected_flight and selected_flight.is_test_mode:
+        flags.append(
+            "Flight fares are from Duffel Test Mode (simulated sandbox fares and schedules — not real-world airline pricing)."
+        )
     if not request.origin:
         flags.append(
             "Origin airport was not specified; flight estimates assume a default hub. Specify your departure city for exact airfare."
@@ -622,11 +807,11 @@ def validate_trip_options(
         )
     if unverified_count > 0:
         flags.append(
-            f"{unverified_count} travel component(s) rely on market rate estimates because live GDS/OTA booking keys are not connected. Confirm final live fare on the provider page before payment."
+            f"{unverified_count} travel component(s) rely on market rate estimates because live GDS/OTA hotel booking keys are not connected. Confirm final live fare on the provider page before payment."
         )
     if not cost_breakdown.within_budget:
         flags.append(
-            f"Current option selection (${cost_breakdown.estimated_total:,}) exceeds target budget (${cost_breakdown.budget_target:,})."
+            f"Current option selection ({cost_breakdown.currency} {cost_breakdown.estimated_total:,}) exceeds target budget ({cost_breakdown.currency} {cost_breakdown.budget_target:,})."
         )
 
     status = (
@@ -639,6 +824,12 @@ def validate_trip_options(
     settings = get_settings()
     if settings.tavily_api_key:
         live_sources.append("Tavily Live Web Search API")
+    if settings.duffel_access_token or (selected_flight and selected_flight.provider_offer_id):
+        live_sources.append("Duffel Flight Offers API (Test Mode)" if (selected_flight and selected_flight.is_test_mode) else "Duffel Flight Offers API")
+    if cost_breakdown.fx_fetched_at is not None and cost_breakdown.currency != "USD":
+        live_sources.append("Frankfurter Keyless FX API")
+    if selected_stay and selected_stay.osm_id:
+        live_sources.append("OpenStreetMap Overpass Places")
     if settings.amadeus_client_id:
         live_sources.append("Amadeus Travel API")
 
@@ -657,11 +848,11 @@ def validate_trip_options(
         status=status,
         verified_count=verified_count,
         unverified_count=unverified_count,
-        flags=flags,
+        flags=flags[:12],
         items=items,
         exclusions=cost_breakdown.exclusions,
         cancellation_summary=cancellation_summary or "Standard provider cancellation terms apply.",
-        live_sources_used=live_sources,
+        live_sources_used=live_sources[:12],
     )
 
 
@@ -675,6 +866,11 @@ def build_booking_state(
     selected_transport_id: str | None,
     approved: bool = False,
     approval_notes: str | None = None,
+    idempotency_key: str | None = None,
+    thread_id: str | None = None,
+    provider_order_id: str | None = None,
+    booking_reference: str | None = None,
+    is_test_order: bool = False,
 ) -> BookingAssistanceState:
     selected_flight = next(
         (f for f in flights if f.id == selected_flight_id),
@@ -737,23 +933,44 @@ def build_booking_state(
         "4. Save provider confirmation codes back into your Wanderlust trip notes once payment is confirmed on each provider's checkout page.",
     ]
 
+    has_confirmed_test_order = bool(approved and provider_order_id and is_test_order)
+    if has_confirmed_test_order:
+        status_val = "test_order_confirmed"
+        provider_status = "duffel_test_order_confirmed"
+        notice = (
+            f"Duffel Sandbox Test Order Confirmed (Ref: {booking_reference}). "
+            "No real card was charged and no live airline ticket was issued. "
+            "Stays and local transit still use guided provider handoff links."
+        )
+    elif approved:
+        status_val = "approved_ready_to_book"
+        provider_status = "guided_redirect_only"
+        notice = (
+            "Direct automated payment & GDS ticketing APIs are not enabled for this workspace. "
+            "Wanderlust has NOT charged your card or finalized reservations automatically. "
+            "Your trip plan is approved and ready—use the verified provider handoff links below to complete booking."
+        )
+    else:
+        status_val = "awaiting_approval"
+        provider_status = "guided_redirect_only"
+        notice = "Booking and payment actions are locked until you review the validated cost breakdown, exclusions, and cancellation terms and grant explicit approval."
+
     return BookingAssistanceState(
-        status="approved_ready_to_book" if approved else "awaiting_approval",
+        status=status_val,
         require_explicit_approval=True,
         approved_by_user=approved,
         approved_at=datetime.now(tz=timezone.utc) if approved else None,
         approval_notes=approval_notes,
+        idempotency_key=idempotency_key,
+        thread_id=thread_id,
+        provider_order_id=provider_order_id if has_confirmed_test_order else None,
+        booking_reference=booking_reference if has_confirmed_test_order else None,
+        is_test_order=has_confirmed_test_order,
         selected_flight_id=selected_flight.id if selected_flight else None,
         selected_stay_id=selected_stay.id if selected_stay else None,
         selected_transport_id=selected_transport.id if selected_transport else None,
-        provider_integration_status="guided_redirect_only",
-        limitation_notice=(
-            "Direct automated payment & GDS ticketing APIs are not enabled for this workspace. "
-            "Wanderlust has NOT charged your card or finalized reservations automatically. "
-            "Your trip plan is approved and ready—use the verified provider handoff links below to complete booking."
-            if approved
-            else "Booking and payment actions are locked until you review the validated cost breakdown, exclusions, and cancellation terms and grant explicit approval."
-        ),
+        provider_integration_status=provider_status,
+        limitation_notice=notice,
         booking_steps=steps,
         booking_links=links,
     )
