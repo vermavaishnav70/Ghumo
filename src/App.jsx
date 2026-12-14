@@ -38,6 +38,11 @@ function App() {
       errorElement: <RouteErrorBoundary />,
     },
     {
+      path: "/bookings",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: "/your-itinerary",
       element: withSuspense(<ItineraryScreen />),
       errorElement: <RouteErrorBoundary />,
@@ -54,6 +59,11 @@ function App() {
     },
     {
       path: "/planner/itinerary",
+      element: withSuspense(<PlannerWorkspace />),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: "/planner/bookings",
       element: withSuspense(<PlannerWorkspace />),
       errorElement: <RouteErrorBoundary />,
     },

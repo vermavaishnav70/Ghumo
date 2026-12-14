@@ -1,6 +1,18 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
-import { getSupabaseClient, isSupabaseConfigured } from "../utils/supabaseClient.js";
+import {
+  getSupabaseClient,
+  isSessionExpiringSoon,
+  isSupabaseConfigured,
+  refreshSupabaseSession,
+} from "../utils/supabaseClient.js";
 
 const AuthContext = createContext(null);
 
@@ -27,10 +39,19 @@ export const AuthProvider = ({ children }) => {
         data: { session: currentSession },
       } = await supabase.auth.getSession();
 
+      let activeSession = currentSession;
+      if (currentSession && isSessionExpiringSoon(currentSession)) {
+        const refreshed = await refreshSupabaseSession();
+        if (refreshed) {
+          activeSession = refreshed;
+        }
+      }
+
       if (isActive) {
-        setSession(currentSession);
+        setSession(activeSession);
         setLoading(false);
       }
+
       const {
         data: { subscription },
       } = supabase.auth.onAuthStateChange((_, nextSession) => {
@@ -52,10 +73,40 @@ export const AuthProvider = ({ children }) => {
 
     bootstrapSession();
 
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState !== "visible" || !isActive) {
+        return;
+      }
+      const supabase = await getSupabaseClient();
+      if (!supabase || !isActive) {
+        return;
+      }
+      const {
+        data: { session: currentSession },
+      } = await supabase.auth.getSession();
+      if (currentSession && isSessionExpiringSoon(currentSession)) {
+        const refreshed = await refreshSupabaseSession();
+        if (isActive && refreshed) {
+          setSession(refreshed);
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       isActive = false;
       unsubscribe?.();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    const refreshed = await refreshSupabaseSession();
+    if (refreshed) {
+      setSession(refreshed);
+    }
+    return refreshed;
   }, []);
 
   const signInWithOtp = useCallback(async (email, redirectTo = null) => {
@@ -114,11 +165,12 @@ export const AuthProvider = ({ children }) => {
       session,
       user: session?.user || null,
       accessToken: session?.access_token || null,
+      refreshSession,
       signInWithOtp,
       signInWithGoogle,
       signOut,
     }),
-    [loading, session, signInWithGoogle, signInWithOtp, signOut]
+    [loading, refreshSession, session, signInWithGoogle, signInWithOtp, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

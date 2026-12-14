@@ -2,10 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../context/AuthContext.jsx";
-import { detectBrowserCurrency } from "../../utils/currency.js";
+import {
+  detectBrowserCurrency,
+  getBudgetSliderConfig,
+  usdToSliderValue,
+} from "../../utils/currency.js";
 import {
   analyzeTripIntake,
   approveTripBooking,
+  askPlannerBoard,
   deleteSavedPlace,
   editTrip,
   exploreDestination,
@@ -15,6 +20,7 @@ import {
   listSavedItineraries,
   listSavedPlaces,
   planTripStream,
+  runItineraryBoardAgent,
   saveItinerary,
   selectTripOptions,
   submitTripFeedback,
@@ -23,24 +29,77 @@ import {
 } from "../../utils/apiService.js";
 import AuthPrompt from "../AuthPrompt/index.jsx";
 import { ClockIcon, GhumoMark } from "../Common/Icons.jsx";
+import BookingsView from "./BookingsView.jsx";
 import ChatView from "./ChatView.jsx";
 import ExploreView from "./ExploreView.jsx";
 import ItineraryView from "./ItineraryView.jsx";
 import PlaceDetailSheet from "./PlaceDetailSheet.jsx";
+import { SavedIsland } from "./ScrapbookPrimitives.jsx";
 import "./style.css";
 
-const SESSION_KEY = "ghumo_planner_workspace_v1";
+const SESSION_KEY = "ghumo_planner_workspace_v2";
+const LEGACY_SESSION_KEY = "ghumo_planner_workspace_v1";
 const JOURNALS_KEY = "ghumo_planner_journals_v1";
 
+const DEFAULT_BUDGET_USD = 1200;
+
+const getBudgetTierFromAmount = (amount) => {
+  const value = Number(amount) || DEFAULT_BUDGET_USD;
+  if (value <= 1200) return "Low";
+  if (value <= 3800) return "Medium";
+  return "High";
+};
+
 const PlusIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    aria-hidden="true"
+  >
     <path d="M12 5v14M5 12h14" />
   </svg>
 );
 
+const normalizeBoardItem = (raw, fallbackDest = "") => {
+  if (!raw) return null;
+  const name = raw.name || raw.title || "Saved place";
+  const slug = String(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  const kind = raw.kind === "stay" ? "stay" : "place";
+  const id = raw.id || `${kind}-${slug || Date.now()}`;
+  return {
+    ...raw,
+    id,
+    name,
+    title: raw.title || name,
+    subject:
+      raw.subject || (fallbackDest ? `${name} ${fallbackDest}` : name),
+    place: raw.place || raw.neighborhood || fallbackDest || "",
+    kind,
+    day: raw.day ?? null,
+    time: raw.time ?? null,
+    note: raw.note || raw.subtitle || "",
+    photoUrl: raw.photoUrl || raw.photo_url || raw.image_url || "",
+    price: raw.price || raw.estimated_price || "",
+    neighborhood: raw.neighborhood || raw.place || fallbackDest || "",
+    recommended: Boolean(raw.recommended),
+    stickers: Array.isArray(raw.stickers) ? raw.stickers : [],
+    addedAt: raw.addedAt || Date.now(),
+  };
+};
+
 const loadSessionState = () => {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
+    const raw =
+      sessionStorage.getItem(SESSION_KEY) ||
+      sessionStorage.getItem(LEGACY_SESSION_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
@@ -62,16 +121,44 @@ const DEFAULT_AUTH_COPY =
 const PlannerWorkspace = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { accessToken, loading: authLoading, signOut, user } = useAuth();
+  const { accessToken, loading: authLoading, refreshSession, signOut, user } =
+    useAuth();
 
   const initialSession = useMemo(() => loadSessionState(), []);
   const [ambientWeather, setAmbientWeather] = useState(null);
   const [spreads, setSpreads] = useState(initialSession.spreads || []);
-  const [heartedItems, setHeartedItems] = useState(
-    initialSession.heartedItems || []
+  const [boardItems, setBoardItems] = useState(() => {
+    const raw =
+      initialSession.boardItems || initialSession.heartedItems || [];
+    return raw
+      .map((item) =>
+        normalizeBoardItem(item, initialSession.activeDestination || "")
+      )
+      .filter(Boolean);
+  });
+  const [activeDestination, setActiveDestination] = useState(
+    initialSession.activeDestination ||
+      initialSession.spreads?.[initialSession.spreads.length - 1]?.destination ||
+      initialSession.activeTripRequest?.destination ||
+      ""
   );
+  const [dates, setDates] = useState(initialSession.dates || "");
+  const [budgetAmount, setBudgetAmount] = useState(
+    Number(initialSession.budgetAmount) || DEFAULT_BUDGET_USD
+  );
+  const [budgetCurrency, setBudgetCurrency] = useState(() =>
+    String(
+      initialSession.budgetCurrency ||
+        initialSession.activeTripData?.cost_breakdown?.currency ||
+        detectBrowserCurrency() ||
+        "USD"
+    ).toUpperCase()
+  );
+  const [generalAnswer, setGeneralAnswer] = useState(null);
   const [messages, setMessages] = useState(initialSession.messages || []);
-  const [intakeSpec, setIntakeSpec] = useState(initialSession.intakeSpec || null);
+  const [intakeSpec, setIntakeSpec] = useState(
+    initialSession.intakeSpec || null
+  );
   const [intakeAnswers, setIntakeAnswers] = useState(
     initialSession.intakeAnswers || {}
   );
@@ -101,26 +188,47 @@ const PlannerWorkspace = () => {
   const [sendingChat, setSendingChat] = useState(false);
   const [liveStep, setLiveStep] = useState("");
   const [chatError, setChatError] = useState("");
+  const [boardBusy, setBoardBusy] = useState(false);
+  const [boardError, setBoardError] = useState("");
   const [updatingOptions, setUpdatingOptions] = useState(false);
   const [approvingBooking, setApprovingBooking] = useState(false);
   const [reshaping, setReshaping] = useState(false);
   const [savingTrip, setSavingTrip] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
-  const [itineraryError, setItineraryError] = useState("");
+  const [bookingsError, setBookingsError] = useState("");
 
   const activeMode =
-    location.pathname.startsWith("/itinerary") ||
-    location.pathname.includes("/planner/itinerary")
-      ? "itinerary"
-      : location.pathname.startsWith("/chat") ||
-          location.pathname === "/planner" ||
-          location.pathname === "/planner/"
-        ? "chat"
-        : "explore";
+    location.pathname.startsWith("/bookings") ||
+    location.pathname.includes("/planner/bookings")
+      ? "bookings"
+      : location.pathname.startsWith("/itinerary") ||
+          location.pathname.includes("/planner/itinerary")
+        ? "itinerary"
+        : location.pathname.startsWith("/chat") ||
+            location.pathname === "/planner" ||
+            location.pathname === "/planner/"
+          ? "chat"
+          : "explore";
 
   const heartedIds = useMemo(
-    () => new Set(heartedItems.map((item) => item.id)),
-    [heartedItems]
+    () => new Set(boardItems.map((item) => item.id)),
+    [boardItems]
+  );
+
+  const explorePrompts = useMemo(
+    () =>
+      spreads
+        .map((s) => s?.query || s?.destination || s?.headline)
+        .filter(Boolean)
+        .slice(0, 8),
+    [spreads]
+  );
+
+  // Track how many user chat turns have already been carried into Explore
+  const lastExploredChatCountRef = useRef(
+    initialSession.spreads?.length
+      ? (initialSession.messages || []).filter((m) => m.role === "user").length
+      : 0
   );
 
   // Close sign-in modal automatically once authenticated
@@ -165,15 +273,29 @@ const PlannerWorkspace = () => {
           .toLowerCase()
           .includes("authentication required")
       ) {
-        await signOut().catch(() => {});
-        setAuthModalCopy("Your session expired. Sign in again to send requests.");
-        setAuthModalOpen(true);
-        return true;
+        const refreshed = await refreshSession().catch(() => null);
+        if (!refreshed?.access_token) {
+          await signOut().catch(() => {});
+          setAuthModalCopy(
+            "Your session expired. Sign in again to send requests."
+          );
+          setAuthModalOpen(true);
+          return true;
+        }
+        return false;
       }
       return false;
     },
-    [signOut]
+    [refreshSession, signOut]
   );
+
+  // Sync budget currency when a newly planned trip specifies its local currency
+  const activeTripCurrency = activeTripData?.cost_breakdown?.currency || null;
+  useEffect(() => {
+    if (activeTripCurrency) {
+      setBudgetCurrency(String(activeTripCurrency).toUpperCase());
+    }
+  }, [activeTripCurrency]);
 
   // Persist workspace across tab switches & reloads
   useEffect(() => {
@@ -181,8 +303,12 @@ const PlannerWorkspace = () => {
       sessionStorage.setItem(
         SESSION_KEY,
         JSON.stringify({
-          spreads: spreads.slice(0, 6),
-          heartedItems,
+          spreads: spreads.slice(-6),
+          boardItems,
+          activeDestination,
+          dates,
+          budgetAmount,
+          budgetCurrency,
           messages: messages.slice(-24),
           intakeSpec,
           intakeAnswers,
@@ -197,7 +323,11 @@ const PlannerWorkspace = () => {
     }
   }, [
     spreads,
-    heartedItems,
+    boardItems,
+    activeDestination,
+    dates,
+    budgetAmount,
+    budgetCurrency,
     messages,
     intakeSpec,
     intakeAnswers,
@@ -213,7 +343,9 @@ const PlannerWorkspace = () => {
     const loadAmbient = async () => {
       try {
         if (navigator.permissions?.query && navigator.geolocation) {
-          const perm = await navigator.permissions.query({ name: "geolocation" });
+          const perm = await navigator.permissions.query({
+            name: "geolocation",
+          });
           if (perm.state === "granted") {
             navigator.geolocation.getCurrentPosition(
               async (pos) => {
@@ -246,7 +378,7 @@ const PlannerWorkspace = () => {
     };
   }, []);
 
-  // Load saved Supabase trips, journals, and hearted places when signed in
+  // Load saved Supabase trips, journals, and saved places when signed in
   const userId = user?.id || null;
   const accessTokenRef = useRef(accessToken);
   accessTokenRef.current = accessToken;
@@ -274,14 +406,15 @@ const PlannerWorkspace = () => {
       .then((list) => {
         if (!Array.isArray(list) || !list.length) return;
         const remotePlaces = list
-          .map((item) => item.place)
+          .map((item) => normalizeBoardItem(item.place, item.destination || ""))
           .filter(Boolean);
-        setHeartedItems((prev) => {
-          const seen = new Set(remotePlaces.map((p) => p.id));
-          const merged = [...remotePlaces];
-          for (const localItem of prev) {
-            if (!seen.has(localItem.id)) {
-              merged.push(localItem);
+        setBoardItems((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          const merged = [...prev];
+          for (const remoteItem of remotePlaces) {
+            if (!seen.has(remoteItem.id)) {
+              merged.push(remoteItem);
+              seen.add(remoteItem.id);
             }
           }
           return merged;
@@ -293,11 +426,13 @@ const PlannerWorkspace = () => {
   const syncRemoteJournal = useCallback(
     async ({
       title,
-      activeDestination = null,
+      nextDestination = activeDestination,
       nextSpreads = spreads,
       nextMessages = messages,
       nextTripRequest = activeTripRequest,
       nextTripData = activeTripData,
+      nextBoardItems = boardItems,
+      nextDates = dates,
     }) => {
       if (!accessToken || !title) return;
       try {
@@ -305,14 +440,16 @@ const PlannerWorkspace = () => {
           accessToken,
           journal_id: activeJournalId,
           title,
-          active_destination: activeDestination,
-          spreads: nextSpreads.slice(0, 6),
+          active_destination: nextDestination || null,
+          spreads: nextSpreads.slice(-6),
           messages: nextMessages.slice(-24).map((m) => ({
             role: m.role,
             content: m.content,
           })),
           trip_request: nextTripRequest,
           trip_data: nextTripData,
+          board_items: nextBoardItems,
+          dates: nextDates || null,
         });
         if (saved?.id) {
           setActiveJournalId(saved.id);
@@ -324,18 +461,24 @@ const PlannerWorkspace = () => {
               created_at: saved.created_at,
               updated_at: saved.updated_at,
             };
-            return [summary, ...prev.filter((j) => j.id !== saved.id)].slice(0, 10);
+            return [summary, ...prev.filter((j) => j.id !== saved.id)].slice(
+              0,
+              10
+            );
           });
         }
       } catch {
-        // Non-blocking sync (graceful if planner_journals table not migrated yet)
+        // Non-blocking sync
       }
     },
     [
       accessToken,
+      activeDestination,
       activeJournalId,
       activeTripData,
       activeTripRequest,
+      boardItems,
+      dates,
       messages,
       spreads,
     ]
@@ -351,7 +494,9 @@ const PlannerWorkspace = () => {
         updatedAt: new Date().toLocaleDateString(),
         tripRequest: req,
         tripData,
-        heartedItems,
+        boardItems,
+        activeDestination: req.destination,
+        dates,
       };
       setLocalJournals((prev) => {
         const filtered = prev.filter((item) => item.title !== entry.title);
@@ -365,75 +510,356 @@ const PlannerWorkspace = () => {
       });
       syncRemoteJournal({
         title,
-        activeDestination: req.destination,
+        nextDestination: req.destination,
         nextTripRequest: req,
         nextTripData: tripData,
       });
     },
-    [heartedItems, syncRemoteJournal]
+    [boardItems, dates, syncRemoteJournal]
   );
 
-  const handleToggleHeart = (item) => {
-    const exists = heartedItems.some((existing) => existing.id === item.id);
-    setHeartedItems((prev) =>
-      exists
-        ? prev.filter((existing) => existing.id !== item.id)
-        : [...prev, item]
-    );
-    if (accessToken) {
-      if (exists) {
-        deleteSavedPlace({ accessToken, place_key: item.id }).catch(() => {});
+  // Unified Heart toggle across Explore, Chat, PlaceDetailSheet, Itinerary, Bookings
+  const handleToggleHeart = useCallback(
+    (rawItem) => {
+      if (!rawItem) return;
+      const fallbackDest =
+        activeDestination ||
+        spreads[spreads.length - 1]?.destination ||
+        activeTripRequest?.destination ||
+        "";
+      const normalized = normalizeBoardItem(rawItem, fallbackDest);
+      if (!normalized) return;
+
+      const normName = normalized.name.trim().toLowerCase();
+      const existing = boardItems.find(
+        (b) =>
+          b.id === normalized.id ||
+          String(b.name || b.title || "").trim().toLowerCase() === normName
+      );
+
+      let nextItems;
+      if (existing) {
+        nextItems = boardItems.filter((b) => b.id !== existing.id);
+        if (accessToken) {
+          deleteSavedPlace({ accessToken, place_key: existing.id }).catch(
+            () => {}
+          );
+        }
       } else {
-        upsertSavedPlace({
-          accessToken,
-          place_key: item.id,
-          kind: item.kind || "place",
-          destination:
-            spreads[0]?.destination ||
-            activeTripRequest?.destination ||
-            item.neighborhood ||
-            null,
-          place: item,
-        }).catch(() => {});
+        // New hearts always land in Favourites (day: null) unless explicitly arranged on the board
+        const itemToAdd = { ...normalized, day: null };
+        nextItems = [...boardItems, itemToAdd];
+        if (accessToken) {
+          upsertSavedPlace({
+            accessToken,
+            place_key: itemToAdd.id,
+            kind: itemToAdd.kind || "place",
+            destination:
+              fallbackDest || itemToAdd.neighborhood || itemToAdd.place || null,
+            place: itemToAdd,
+          }).catch(() => {});
+        }
       }
-    }
-  };
 
-  const handleExplore = async (query) => {
-    if (
-      !requireAuth(
-        "Sign in to explore destinations and generate curated editorial spreads."
-      )
-    ) {
-      return false;
-    }
-
-    setExploring(true);
-    setExploreError("");
-    try {
-      const spread = await exploreDestination({ query, accessToken });
-      const nextSpreads = [spread, ...spreads];
-      setSpreads(nextSpreads);
-      syncRemoteJournal({
-        title:
-          activeTripRequest?.destination
+      setBoardItems(nextItems);
+      if (fallbackDest) {
+        syncRemoteJournal({
+          title: activeTripRequest?.destination
             ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
-            : `${spread.destination} Journal`,
-        activeDestination: spread.destination,
-        nextSpreads,
-      });
-      return true;
-    } catch (error) {
-      if (await handleAuthError(error)) return false;
-      setExploreError(error.message || "Could not load destination spread.");
-      return false;
-    } finally {
-      setExploring(false);
-    }
-  };
+            : `${fallbackDest} Journal`,
+          nextDestination: fallbackDest,
+          nextBoardItems: nextItems,
+        });
+      }
+    },
+    [
+      accessToken,
+      activeDestination,
+      activeTripRequest,
+      boardItems,
+      spreads,
+      syncRemoteJournal,
+    ]
+  );
+
+  // Itinerary Board direct updates (drag-and-drop, AskPanel drop, reorder)
+  const handleUpdateBoardItems = useCallback(
+    (nextRawItems) => {
+      const fallbackDest =
+        activeDestination ||
+        spreads[spreads.length - 1]?.destination ||
+        activeTripRequest?.destination ||
+        "";
+      const normalized = (nextRawItems || [])
+        .map((item) => normalizeBoardItem(item, fallbackDest))
+        .filter(Boolean);
+      setBoardItems(normalized);
+      if (fallbackDest) {
+        syncRemoteJournal({
+          title: activeTripRequest?.destination
+            ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
+            : `${fallbackDest} Journal`,
+          nextDestination: fallbackDest,
+          nextBoardItems: normalized,
+        });
+      }
+    },
+    [activeDestination, activeTripRequest, spreads, syncRemoteJournal]
+  );
+
+  const handleSelectDates = useCallback(
+    (dateLabel) => {
+      const nextDates = dateLabel || "";
+      setDates(nextDates);
+      if (activeDestination) {
+        syncRemoteJournal({
+          title: activeTripRequest?.destination
+            ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
+            : `${activeDestination} Journal`,
+          nextDestination: activeDestination,
+          nextDates,
+        });
+      }
+    },
+    [activeDestination, activeTripRequest, syncRemoteJournal]
+  );
+
+  const handleExplore = useCallback(
+    async (query, { chatContext = null } = {}) => {
+      if (
+        !requireAuth(
+          "Sign in to explore destinations and generate curated editorial spreads."
+        )
+      ) {
+        return false;
+      }
+
+      setExploring(true);
+      setExploreError("");
+      setGeneralAnswer(null);
+      try {
+        const spread = await exploreDestination({
+          query,
+          chatContext,
+          dates: dates || null,
+          accessToken,
+        });
+
+        if (spread?.response_mode === "general_answer") {
+          setGeneralAnswer({
+            query,
+            answer:
+              spread.general_answer ||
+              spread.lead ||
+              spread.headline ||
+              "Try asking about a destination, neighborhood, or travel vibe.",
+            followUps: Array.isArray(spread.follow_ups)
+              ? spread.follow_ups
+              : [],
+          });
+          lastExploredChatCountRef.current = messages.filter(
+            (m) => m.role === "user"
+          ).length;
+          return true;
+        }
+
+        const nextSpreads = [...spreads, spread];
+        const nextDest = spread.destination || activeDestination;
+        setSpreads(nextSpreads);
+        if (nextDest) {
+          setActiveDestination(nextDest);
+        }
+        lastExploredChatCountRef.current = messages.filter(
+          (m) => m.role === "user"
+        ).length;
+
+        syncRemoteJournal({
+          title: activeTripRequest?.destination
+            ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
+            : `${nextDest || "Travel"} Journal`,
+          nextDestination: nextDest,
+          nextSpreads,
+        });
+        return true;
+      } catch (error) {
+        if (await handleAuthError(error)) return false;
+        setExploreError(error.message || "Could not load destination spread.");
+        return false;
+      } finally {
+        setExploring(false);
+      }
+    },
+    [
+      accessToken,
+      activeDestination,
+      activeTripRequest,
+      dates,
+      handleAuthError,
+      messages,
+      requireAuth,
+      spreads,
+      syncRemoteJournal,
+    ]
+  );
+
+  // Chat -> Explore auto-carryover when user switches to Explore after chatting
+  useEffect(() => {
+    if (activeMode !== "explore") return;
+    if (!user || !accessToken || exploring) return;
+
+    const userMessages = messages.filter((m) => m.role === "user");
+    const userChatCount = userMessages.length;
+    if (userChatCount === 0) return;
+
+    const needsCarryover =
+      spreads.length === 0 ||
+      userChatCount > lastExploredChatCountRef.current;
+    if (!needsCarryover) return;
+
+    lastExploredChatCountRef.current = userChatCount;
+    const chatContext = messages
+      .slice(-8)
+      .map((m) => `${m.role}: ${m.content}`);
+    const lastUserText = userMessages[userMessages.length - 1]?.content || "";
+    const carryoverQuery = activeDestination
+      ? `Carry on from our chat about ${activeDestination}`
+      : `Carry on from our chat: ${lastUserText.slice(0, 120)}`;
+
+    handleExplore(carryoverQuery, { chatContext });
+  }, [
+    accessToken,
+    activeDestination,
+    activeMode,
+    exploring,
+    handleExplore,
+    messages,
+    spreads.length,
+    user,
+  ]);
+
+  // Itinerary Board Agent (Make a plan / reshape / group by day)
+  const handleRunBoardAgent = useCallback(
+    async (prompt) => {
+      if (
+        !requireAuth(
+          "Sign in to organize and reshape your Itinerary Board with Ghumo."
+        )
+      ) {
+        return null;
+      }
+      setBoardBusy(true);
+      setBoardError("");
+      try {
+        const distinctDays = Array.from(
+          new Set(boardItems.map((i) => i.day).filter(Boolean))
+        ).length;
+        const contextParts = [];
+        if (activeDestination) {
+          contextParts.push(`Destination: ${activeDestination}`);
+        }
+        if (dates) {
+          contextParts.push(`Dates: ${dates}`);
+        }
+        if (explorePrompts.length) {
+          contextParts.push(`Explored: ${explorePrompts.join(", ")}`);
+        }
+        if (messages.length) {
+          const recentChat = messages
+            .slice(-4)
+            .map((m) => `${m.role}: ${m.content}`)
+            .join(" | ");
+          contextParts.push(`Recent chat: ${recentChat}`);
+        }
+
+        const result = await runItineraryBoardAgent({
+          prompt,
+          dates: dates || null,
+          days: distinctDays || activeTripRequest?.number_of_days || null,
+          context: contextParts.join("\n") || null,
+          seed: activeDestination || null,
+          items: boardItems,
+          accessToken,
+        });
+
+        if (Array.isArray(result?.items)) {
+          const normalized = result.items
+            .map((item) => normalizeBoardItem(item, activeDestination))
+            .filter(Boolean);
+          setBoardItems(normalized);
+          if (activeDestination) {
+            syncRemoteJournal({
+              title: activeTripRequest?.destination
+                ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
+                : `${activeDestination} Journal`,
+              nextDestination: activeDestination,
+              nextBoardItems: normalized,
+            });
+          }
+        }
+        return result;
+      } catch (error) {
+        if (await handleAuthError(error)) return null;
+        setBoardError(error.message || "Could not update Itinerary Board.");
+        return null;
+      } finally {
+        setBoardBusy(false);
+      }
+    },
+    [
+      accessToken,
+      activeDestination,
+      activeTripRequest,
+      boardItems,
+      dates,
+      explorePrompts,
+      handleAuthError,
+      messages,
+      requireAuth,
+      syncRemoteJournal,
+    ]
+  );
+
+  // Itinerary Ask Panel (open-ended travel questions while on the board)
+  const handleAskBoard = useCallback(
+    async (prompt) => {
+      if (
+        !requireAuth(
+          "Sign in to ask Ghumo for recommendations on your Itinerary Board."
+        )
+      ) {
+        return null;
+      }
+      setBoardError("");
+      try {
+        const result = await askPlannerBoard({
+          prompt,
+          place: activeDestination || null,
+          dates: dates || null,
+          saved: boardItems.map((i) => i.name || i.title).filter(Boolean),
+          context: explorePrompts.length
+            ? `Explored: ${explorePrompts.join(", ")}`
+            : null,
+          accessToken,
+        });
+        return result;
+      } catch (error) {
+        if (await handleAuthError(error)) return null;
+        throw error;
+      }
+    },
+    [
+      accessToken,
+      activeDestination,
+      boardItems,
+      dates,
+      explorePrompts,
+      handleAuthError,
+      requireAuth,
+    ]
+  );
 
   const runLivePlan = useCallback(
-    async (tripReq, { openItineraryAfter = false } = {}) => {
+    async (tripReq, { openBookingsAfter = false } = {}) => {
       setLiveStep("Starting workflow…");
       const planned = await planTripStream(tripReq, {
         onCheckpoint: (evt) => setLiveStep(evt.label || evt.node || ""),
@@ -441,6 +867,9 @@ const PlannerWorkspace = () => {
       });
       setActiveTripRequest(tripReq);
       setActiveTripData(planned);
+      if (tripReq?.destination) {
+        setActiveDestination(tripReq.destination);
+      }
       setIntakeSpec(null);
       setIntakeAnswers({});
       setInitialSelections({
@@ -450,8 +879,8 @@ const PlannerWorkspace = () => {
       });
       setSaveMessage("");
       snapshotCurrentJournal(tripReq, planned);
-      if (openItineraryAfter) {
-        navigate("/itinerary");
+      if (openBookingsAfter) {
+        navigate("/bookings");
       }
       return planned;
     },
@@ -471,7 +900,7 @@ const PlannerWorkspace = () => {
     setSendingChat(true);
     setExploreError("");
     try {
-      await runLivePlan(suggestedRequest, { openItineraryAfter: true });
+      await runLivePlan(suggestedRequest, { openBookingsAfter: true });
     } catch (error) {
       if (await handleAuthError(error)) return;
       setExploreError(error.message || "Unable to build trip itinerary.");
@@ -485,20 +914,26 @@ const PlannerWorkspace = () => {
     if (!requireAuth("Sign in to build a trip around this place.")) {
       return;
     }
-    const firstSpread = spreads[0];
-    const req = firstSpread?.suggested_trip_request || {
-      destination: item.neighborhood || "Kyoto",
+    const label = item.name || item.title || "this place";
+    const latestSpread = spreads[spreads.length - 1];
+    const req = latestSpread?.suggested_trip_request || {
+      destination:
+        activeDestination || item.place || item.neighborhood || "Kyoto",
       number_of_days: 4,
       travelers: 2,
       itinerary_type: "City Experiences",
-      budget: "Medium",
+      budget: getBudgetTierFromAmount(budgetAmount),
+      budget_amount: budgetAmount,
       currency: detectBrowserCurrency(),
-      preferences: [item.title],
-      natural_language_query: `Plan a trip featuring ${item.title}`,
+      preferences: [label],
+      natural_language_query: `Plan a trip featuring ${label}`,
     };
     handleBuildFullPlanFromExplore({
       ...req,
-      preferences: Array.from(new Set([...(req.preferences || []), item.title])).slice(0, 6),
+      preferences: Array.from(new Set([...(req.preferences || []), label])).slice(
+        0,
+        6
+      ),
     });
   };
 
@@ -551,9 +986,17 @@ const PlannerWorkspace = () => {
         prompt: text,
         current_spec: intakeSpec,
         answers: intakeAnswers,
+        user_currency: budgetCurrency,
+        board_items: boardItems,
+        dates: dates || null,
+        explore_prompts: explorePrompts,
+        active_destination: activeDestination || null,
         accessToken,
       });
       setIntakeSpec(intake.extracted_spec || null);
+      if (intake.extracted_spec?.destination) {
+        setActiveDestination(intake.extracted_spec.destination);
+      }
 
       if (!intake.ready_to_plan || !intake.trip_request) {
         setMessages((prev) => [
@@ -615,9 +1058,17 @@ const PlannerWorkspace = () => {
         prompt: lastPrompt || summaryText,
         current_spec: intakeSpec,
         answers: nextAnswers,
+        user_currency: budgetCurrency,
+        board_items: boardItems,
+        dates: dates || null,
+        explore_prompts: explorePrompts,
+        active_destination: activeDestination || null,
         accessToken,
       });
       setIntakeSpec(intake.extracted_spec || null);
+      if (intake.extracted_spec?.destination) {
+        setActiveDestination(intake.extracted_spec.destination);
+      }
 
       if (!intake.ready_to_plan || !intake.trip_request) {
         setMessages((prev) => [
@@ -652,41 +1103,62 @@ const PlannerWorkspace = () => {
     }
   };
 
-  const handleGenerateFromHearts = async () => {
-    if (!heartedItems.length) return;
-    if (!requireAuth("Sign in to generate a full plan from your saved places.")) {
-      return;
-    }
-    setSendingChat(true);
-    setItineraryError("");
-    const seedSpread = spreads[0];
-    const req = seedSpread?.suggested_trip_request || {
-      destination: heartedItems[0]?.neighborhood || "Kyoto",
-      number_of_days: Math.min(Math.max(heartedItems.length + 1, 3), 7),
-      travelers: 2,
-      itinerary_type: "City Experiences",
-      budget: "Medium",
-      currency: detectBrowserCurrency(),
-      preferences: [],
-      natural_language_query: "",
-    };
-    const mergedReq = {
-      ...req,
-      preferences: heartedItems.map((item) => item.title).slice(0, 8),
-      natural_language_query: `Build a plan around: ${heartedItems
-        .map((item) => item.title)
-        .join(", ")}`,
-    };
-    try {
-      await runLivePlan(mergedReq);
-    } catch (error) {
-      if (await handleAuthError(error)) return;
-      setItineraryError(error.message || "Could not generate plan from saved items.");
-    } finally {
-      setSendingChat(false);
-      setLiveStep("");
-    }
-  };
+  const handleBudgetChange = useCallback(
+    (nextUsdAmount) => {
+      const numericUsd = Math.max(
+        100,
+        Math.min(12000, Number(nextUsdAmount) || DEFAULT_BUDGET_USD)
+      );
+      setBudgetAmount(numericUsd);
+      const tier = getBudgetTierFromAmount(numericUsd);
+      const sliderCfg = getBudgetSliderConfig(budgetCurrency, {
+        liveCurrency: activeTripData?.cost_breakdown?.currency || null,
+        liveFxRate: activeTripData?.cost_breakdown?.fx_rate_from_usd || null,
+      });
+      const localAmount = usdToSliderValue(numericUsd, sliderCfg);
+      setActiveTripRequest((prev) =>
+        prev
+          ? {
+              ...prev,
+              budget: tier,
+              budget_amount: localAmount,
+              currency: budgetCurrency,
+            }
+          : prev
+      );
+    },
+    [
+      activeTripData?.cost_breakdown?.currency,
+      activeTripData?.cost_breakdown?.fx_rate_from_usd,
+      budgetCurrency,
+    ]
+  );
+
+  const handleBudgetCurrencyChange = useCallback(
+    (nextCurrency) => {
+      const code = String(nextCurrency || "USD").toUpperCase();
+      setBudgetCurrency(code);
+      const sliderCfg = getBudgetSliderConfig(code, {
+        liveCurrency: activeTripData?.cost_breakdown?.currency || null,
+        liveFxRate: activeTripData?.cost_breakdown?.fx_rate_from_usd || null,
+      });
+      const localAmount = usdToSliderValue(budgetAmount, sliderCfg);
+      setActiveTripRequest((prev) =>
+        prev
+          ? {
+              ...prev,
+              currency: code,
+              budget_amount: localAmount,
+            }
+          : prev
+      );
+    },
+    [
+      activeTripData?.cost_breakdown?.currency,
+      activeTripData?.cost_breakdown?.fx_rate_from_usd,
+      budgetAmount,
+    ]
+  );
 
   const handleSelectOptions = async ({
     selected_flight_id = null,
@@ -696,7 +1168,7 @@ const PlannerWorkspace = () => {
     if (!activeTripRequest || !activeTripData || updatingOptions) return;
     if (!requireAuth("Sign in to update travel selections.")) return;
     setUpdatingOptions(true);
-    setItineraryError("");
+    setBookingsError("");
     try {
       const updated = await selectTripOptions({
         trip_request: activeTripRequest,
@@ -710,7 +1182,7 @@ const PlannerWorkspace = () => {
       snapshotCurrentJournal(activeTripRequest, updated);
     } catch (error) {
       if (await handleAuthError(error)) return;
-      setItineraryError(error.message || "Could not update selected option.");
+      setBookingsError(error.message || "Could not update selected option.");
     } finally {
       setUpdatingOptions(false);
     }
@@ -725,7 +1197,7 @@ const PlannerWorkspace = () => {
     if (!activeTripRequest || !activeTripData || approvingBooking) return;
     if (!requireAuth("Sign in to approve bookings.")) return;
     setApprovingBooking(true);
-    setItineraryError("");
+    setBookingsError("");
     try {
       const updated = await approveTripBooking({
         trip_request: activeTripRequest,
@@ -733,14 +1205,15 @@ const PlannerWorkspace = () => {
         approved,
         approval_notes,
         idempotency_key,
-        thread_id: thread_id || activeTripData?.booking_state?.thread_id || null,
+        thread_id:
+          thread_id || activeTripData?.booking_state?.thread_id || null,
         accessToken,
       });
       setActiveTripData(updated);
       snapshotCurrentJournal(activeTripRequest, updated);
     } catch (error) {
       if (await handleAuthError(error)) return;
-      setItineraryError(error.message || "Could not update booking approval.");
+      setBookingsError(error.message || "Could not update booking approval.");
     } finally {
       setApprovingBooking(false);
     }
@@ -784,11 +1257,11 @@ const PlannerWorkspace = () => {
     }
   };
 
-  const handleReshapeItinerary = async (message) => {
+  const handleReshapeBookingPlan = async (message) => {
     if (!activeTripRequest || !activeTripData || reshaping) return false;
-    if (!requireAuth("Sign in to reshape your itinerary.")) return false;
+    if (!requireAuth("Sign in to reshape your booking plan.")) return false;
     setReshaping(true);
-    setItineraryError("");
+    setBookingsError("");
     try {
       const updated = await editTrip({
         trip_request: activeTripRequest,
@@ -810,7 +1283,7 @@ const PlannerWorkspace = () => {
       return true;
     } catch (error) {
       if (await handleAuthError(error)) return false;
-      setItineraryError(error.message || "Could not reshape itinerary.");
+      setBookingsError(error.message || "Could not reshape itinerary.");
       return false;
     } finally {
       setReshaping(false);
@@ -823,7 +1296,7 @@ const PlannerWorkspace = () => {
       return;
     }
     setSavingTrip(true);
-    setItineraryError("");
+    setBookingsError("");
     setSaveMessage("");
     try {
       await saveItinerary({
@@ -840,7 +1313,7 @@ const PlannerWorkspace = () => {
       setSaveMessage("Saved ✓");
     } catch (error) {
       if (await handleAuthError(error)) return;
-      setItineraryError(error.message || "Failed to save itinerary.");
+      setBookingsError(error.message || "Failed to save itinerary.");
     } finally {
       setSavingTrip(false);
     }
@@ -848,7 +1321,10 @@ const PlannerWorkspace = () => {
 
   const handleNewJournal = () => {
     setSpreads([]);
-    setHeartedItems([]);
+    setBoardItems([]);
+    setActiveDestination("");
+    setDates("");
+    setGeneralAnswer(null);
     setMessages([]);
     setIntakeSpec(null);
     setIntakeAnswers({});
@@ -858,10 +1334,13 @@ const PlannerWorkspace = () => {
     setActiveTripData(null);
     setExploreError("");
     setChatError("");
-    setItineraryError("");
+    setBoardError("");
+    setBookingsError("");
     setSaveMessage("");
     setJournalsOpen(false);
+    lastExploredChatCountRef.current = 0;
     sessionStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(LEGACY_SESSION_KEY);
     navigate("/");
   };
 
@@ -873,10 +1352,35 @@ const PlannerWorkspace = () => {
       setActiveJournalId(detail.id);
       setSpreads(detail.spreads || []);
       setMessages(detail.messages || []);
+      setActiveDestination(
+        detail.active_destination ||
+          detail.trip_request?.destination ||
+          detail.spreads?.[detail.spreads.length - 1]?.destination ||
+          ""
+      );
+      setDates(detail.dates || "");
+      if (Array.isArray(detail.board_items)) {
+        setBoardItems(
+          detail.board_items
+            .map((item) =>
+              normalizeBoardItem(item, detail.active_destination || "")
+            )
+            .filter(Boolean)
+        );
+      }
       setActiveTripRequest(detail.trip_request || null);
       setActiveTripData(detail.trip_data || null);
+      lastExploredChatCountRef.current = (detail.messages || []).filter(
+        (m) => m.role === "user"
+      ).length;
       setJournalsOpen(false);
-      navigate(detail.trip_data ? "/itinerary" : "/");
+      navigate(
+        detail.board_items?.length
+          ? "/itinerary"
+          : detail.trip_data
+            ? "/bookings"
+            : "/"
+      );
     } catch {
       setJournalsOpen(false);
     }
@@ -885,12 +1389,32 @@ const PlannerWorkspace = () => {
   const handleRestoreJournal = (journal) => {
     setActiveTripRequest(journal.tripRequest || null);
     setActiveTripData(journal.tripData || null);
-    setHeartedItems(journal.heartedItems || []);
+    setActiveDestination(
+      journal.activeDestination || journal.tripRequest?.destination || ""
+    );
+    setDates(journal.dates || "");
+    const items = journal.boardItems || journal.heartedItems || [];
+    setBoardItems(
+      items
+        .map((item) =>
+          normalizeBoardItem(item, journal.tripRequest?.destination || "")
+        )
+        .filter(Boolean)
+    );
     setJournalsOpen(false);
-    navigate("/itinerary");
+    navigate(journal.tripData ? "/bookings" : "/itinerary");
   };
 
-  const itineraryBadgeCount = heartedItems.length;
+  const itineraryBadgeCount = boardItems.length;
+
+  const mainClassName = [
+    "planner-main",
+    activeMode === "explore" && spreads.length > 0 ? "is-explore-strip" : "",
+    activeMode === "itinerary" ? "is-itinerary-board" : "",
+    activeMode === "bookings" ? "is-bookings-full" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="planner-shell">
@@ -900,12 +1424,19 @@ const PlannerWorkspace = () => {
             <GhumoMark size={26} />
             <span>Ghumo</span>
           </Link>
+          {activeDestination ? (
+            <span className="planner-dest-pill planner-desktop-only">
+              {activeDestination}
+              {dates ? ` · ${dates}` : ""}
+            </span>
+          ) : null}
         </div>
 
         <div className="planner-topbar-center">
           <nav className="planner-tab-pill" aria-label="Planner workspace tabs">
             <button
               type="button"
+              data-nav-tab="explore"
               className={`planner-tab-btn ${activeMode === "explore" ? "active" : ""}`}
               onClick={() => navigate("/")}
             >
@@ -913,6 +1444,7 @@ const PlannerWorkspace = () => {
             </button>
             <button
               type="button"
+              data-nav-tab="chat"
               className={`planner-tab-btn ${activeMode === "chat" ? "active" : ""}`}
               onClick={() => navigate("/chat")}
             >
@@ -920,12 +1452,27 @@ const PlannerWorkspace = () => {
             </button>
             <button
               type="button"
+              data-nav-tab="itinerary"
               className={`planner-tab-btn ${activeMode === "itinerary" ? "active" : ""}`}
               onClick={() => navigate("/itinerary")}
             >
               <span>Itinerary</span>
               {itineraryBadgeCount > 0 ? (
                 <span className="planner-tab-badge">{itineraryBadgeCount}</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              data-nav-tab="bookings"
+              className={`planner-tab-btn ${activeMode === "bookings" ? "active" : ""}`}
+              onClick={() => navigate("/bookings")}
+            >
+              <span>Bookings</span>
+              {activeTripData ? (
+                <span
+                  className="planner-tab-ready-dot"
+                  aria-label="Booking plan ready"
+                />
               ) : null}
             </button>
           </nav>
@@ -993,7 +1540,11 @@ const PlannerWorkspace = () => {
       </aside>
 
       {journalsOpen ? (
-        <div className="planner-journals-popover" role="dialog" aria-label="Trip journals">
+        <div
+          className="planner-journals-popover"
+          role="dialog"
+          aria-label="Trip journals"
+        >
           <div className="planner-popover-header">
             <h4>Journals</h4>
             <button
@@ -1008,7 +1559,9 @@ const PlannerWorkspace = () => {
 
           {remoteJournals.length > 0 ? (
             <>
-              <div className="planner-journal-section-label">Synced Journals</div>
+              <div className="planner-journal-section-label">
+                Synced Journals
+              </div>
               {remoteJournals.map((journal) => (
                 <button
                   key={journal.id}
@@ -1026,9 +1579,17 @@ const PlannerWorkspace = () => {
             </>
           ) : null}
 
-          <div className="planner-journal-section-label">Recent Session Plans</div>
+          <div className="planner-journal-section-label">
+            Recent Session Plans
+          </div>
           {localJournals.length === 0 ? (
-            <p style={{ fontSize: "12.5px", color: "#888888", padding: "6px" }}>
+            <p
+              style={{
+                fontSize: "12.5px",
+                color: "#888888",
+                padding: "6px",
+              }}
+            >
               Generate a plan in Explore or Chat to revisit it here.
             </p>
           ) : (
@@ -1047,7 +1608,9 @@ const PlannerWorkspace = () => {
 
           {remoteTrips.length > 0 ? (
             <>
-              <div className="planner-journal-section-label">Saved in Account</div>
+              <div className="planner-journal-section-label">
+                Saved in Account
+              </div>
               {remoteTrips.map((trip) => (
                 <button
                   key={trip.id}
@@ -1058,7 +1621,9 @@ const PlannerWorkspace = () => {
                     navigate(`/saved-trips/${trip.id}`);
                   }}
                 >
-                  <strong>{trip.title || trip.trip_request?.destination}</strong>
+                  <strong>
+                    {trip.title || trip.trip_request?.destination}
+                  </strong>
                   <span>v{trip.current_version || 1} · Open saved folio</span>
                 </button>
               ))}
@@ -1067,22 +1632,26 @@ const PlannerWorkspace = () => {
         </div>
       ) : null}
 
-      <main
-        className={`planner-main ${
-          activeMode === "itinerary" && activeTripData ? "is-itinerary-full" : ""
-        }`}
-      >
+      <main className={mainClassName}>
         {activeMode === "explore" ? (
           <ExploreView
             ambientWeather={ambientWeather}
             spreads={spreads}
             exploring={exploring}
             exploreError={exploreError}
+            generalAnswer={generalAnswer}
+            onDismissGeneralAnswer={() => setGeneralAnswer(null)}
+            activeDestination={activeDestination}
+            dates={dates}
+            boardItems={boardItems}
             heartedIds={heartedIds}
+            isSignedIn={Boolean(user && accessToken)}
             isAuthenticated={Boolean(user && accessToken)}
             onExplore={handleExplore}
+            onSelectDates={handleSelectDates}
             onToggleHeart={handleToggleHeart}
             onSelectDetail={setSelectedDetailItem}
+            onOpenItinerary={() => navigate("/itinerary")}
             onBuildFullPlan={handleBuildFullPlanFromExplore}
             planningTrip={sendingChat}
           />
@@ -1097,42 +1666,80 @@ const PlannerWorkspace = () => {
             chatError={chatError}
             activeTripData={activeTripData}
             activeTripRequest={activeTripRequest}
+            activeDestination={activeDestination}
+            dates={dates}
+            budgetAmount={budgetAmount}
+            budgetCurrency={budgetCurrency}
+            onBudgetChange={handleBudgetChange}
+            onBudgetCurrencyChange={handleBudgetCurrencyChange}
+            boardItems={boardItems}
+            heartedIds={heartedIds}
             isAuthenticated={Boolean(user && accessToken)}
             onSendMessage={handleSendChat}
             onAnswerClarification={handleAnswerClarification}
+            onToggleHeart={handleToggleHeart}
             onOpenItinerary={() => navigate("/itinerary")}
+            onOpenBookings={() => navigate("/bookings")}
+            onOpenExplore={() => navigate("/")}
           />
         ) : null}
 
         {activeMode === "itinerary" ? (
           <ItineraryView
-            heartedItems={heartedItems}
+            items={boardItems}
+            activeDestination={activeDestination}
+            dates={dates}
+            explorePrompts={explorePrompts}
+            onUpdateItems={handleUpdateBoardItems}
+            onToggleHeart={handleToggleHeart}
+            onSelectDetail={setSelectedDetailItem}
+            onRunBoardAgent={handleRunBoardAgent}
+            onAskBoard={handleAskBoard}
+            onOpenExplore={() => navigate("/")}
+            onOpenBookings={() => navigate("/bookings")}
+            isSignedIn={Boolean(user && accessToken)}
+            busy={boardBusy}
+            error={boardError}
+          />
+        ) : null}
+
+        {activeMode === "bookings" ? (
+          <BookingsView
+            boardItems={boardItems}
+            activeDestination={activeDestination}
+            dates={dates}
+            budgetAmount={budgetAmount}
+            budgetCurrency={budgetCurrency}
+            onBudgetChange={handleBudgetChange}
+            onBudgetCurrencyChange={handleBudgetCurrencyChange}
             activeTripRequest={activeTripRequest}
             activeTripData={activeTripData}
             hubTab={hubTab}
             onHubTabChange={setHubTab}
             onToggleHeart={handleToggleHeart}
             onSelectDetail={setSelectedDetailItem}
-            onGenerateFromHearts={handleGenerateFromHearts}
+            onOpenItinerary={() => navigate("/itinerary")}
             onSelectOptions={handleSelectOptions}
             onApproveBooking={handleApproveBooking}
             onSubmitFeedback={handleSubmitFeedback}
-            onReshapePlan={handleReshapeItinerary}
+            onReshapePlan={handleReshapeBookingPlan}
             onSaveTrip={handleSaveTrip}
             onSwitchToExplore={() => navigate("/")}
             onSwitchToChat={() => navigate("/chat")}
-            planningTrip={sendingChat}
+            onSwitchToItinerary={() => navigate("/itinerary")}
             updatingOptions={updatingOptions}
             approvingBooking={approvingBooking}
             reshaping={reshaping}
             savingTrip={savingTrip}
             saveMessage={saveMessage}
-            itineraryError={itineraryError}
+            bookingsError={bookingsError}
             isAuthenticated={Boolean(user && accessToken)}
             isSignedIn={Boolean(user)}
           />
         ) : null}
       </main>
+
+      <SavedIsland />
 
       <PlaceDetailSheet
         item={selectedDetailItem}

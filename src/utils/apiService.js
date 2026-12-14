@@ -1,4 +1,8 @@
 import { detectBrowserCurrency } from "./currency.js";
+import {
+  getFreshAccessToken,
+  refreshSupabaseSession,
+} from "./supabaseClient.js";
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
@@ -28,17 +32,69 @@ const fetchWithTimeout = async (url, options = {}, timeoutMs = 45000) => {
   }
 };
 
+const hasBearerAuthHeader = (headers) => {
+  if (!headers) return false;
+  const authValue =
+    headers.Authorization || headers.authorization || "";
+  return typeof authValue === "string" && authValue.startsWith("Bearer ");
+};
+
+const withBearerToken = (options, token) => {
+  if (!token) return options;
+  const nextHeaders = { ...(options.headers || {}) };
+  delete nextHeaders.authorization;
+  nextHeaders.Authorization = `Bearer ${token}`;
+  return {
+    ...options,
+    headers: nextHeaders,
+  };
+};
+
 /**
  * Try primary backend (Railway) first on every request.
  * Fail over to fallback backend (Render) only on network errors, timeouts, or 5xx responses.
+ * For authenticated requests, proactively ensure a fresh Supabase JWT and retry once on 401
+ * after a deduplicated session refresh.
  */
 const apiFetch = async (path, options = {}, { timeoutMs = 45000 } = {}) => {
+  const isAuthRequest = hasBearerAuthHeader(options.headers);
+  let requestOptions = options;
+  if (isAuthRequest) {
+    const currentBearer = (
+      options.headers.Authorization ||
+      options.headers.authorization ||
+      ""
+    ).slice(7);
+    const freshToken = await getFreshAccessToken(currentBearer);
+    if (freshToken && freshToken !== currentBearer) {
+      requestOptions = withBearerToken(options, freshToken);
+    }
+  }
+
   let lastError = null;
   for (let i = 0; i < API_BACKENDS.length; i += 1) {
     const base = API_BACKENDS[i];
     const hasFallback = i < API_BACKENDS.length - 1;
     try {
-      const response = await fetchWithTimeout(`${base}${path}`, options, timeoutMs);
+      let response = await fetchWithTimeout(
+        `${base}${path}`,
+        requestOptions,
+        timeoutMs
+      );
+      if (response.status === 401 && isAuthRequest) {
+        const refreshed = await refreshSupabaseSession();
+        if (refreshed?.access_token) {
+          requestOptions = withBearerToken(
+            requestOptions,
+            refreshed.access_token
+          );
+          response = await fetchWithTimeout(
+            `${base}${path}`,
+            requestOptions,
+            timeoutMs
+          );
+        }
+      }
       if (response.status >= 500 && hasFallback) {
         console.warn(
           `[apiFetch] Primary backend ${base} returned ${response.status}; failing over to fallback.`
@@ -90,20 +146,38 @@ export const analyzeTripIntake = async ({
   current_spec = null,
   answers = {},
   user_currency = null,
+  board_items = null,
+  dates = null,
+  explore_prompts = null,
+  active_destination = null,
   accessToken = null,
 }) => {
+  const body = {
+    prompt,
+    current_spec,
+    answers,
+    user_currency: user_currency || detectBrowserCurrency(),
+  };
+  if (Array.isArray(board_items) && board_items.length > 0) {
+    body.board_items = board_items;
+  }
+  if (dates) {
+    body.dates = dates;
+  }
+  if (Array.isArray(explore_prompts) && explore_prompts.length > 0) {
+    body.explore_prompts = explore_prompts;
+  }
+  if (active_destination) {
+    body.active_destination = active_destination;
+  }
+
   const response = await apiFetch(`/api/trips/intake`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(accessToken),
     },
-    body: JSON.stringify({
-      prompt,
-      current_spec,
-      answers,
-      user_currency: user_currency || detectBrowserCurrency(),
-    }),
+    body: JSON.stringify(body),
   });
 
   if (!response.ok) {
@@ -206,9 +280,13 @@ export const planTripStream = async (
   let buffer = "";
   let completedData = null;
 
-  while (true) {
+  let reading = true;
+  while (reading) {
     const { value, done } = await reader.read();
-    if (done) break;
+    if (done) {
+      reading = false;
+      break;
+    }
     buffer += decoder.decode(value, { stream: true });
 
     const frames = buffer.split("\n\n");
@@ -382,18 +460,28 @@ export const fetchAmbientWeather = async ({
 export const exploreDestination = async ({
   query,
   user_currency = null,
+  chatContext = null,
+  dates = null,
   accessToken = null,
 }) => {
+  const body = {
+    query,
+    user_currency: user_currency || detectBrowserCurrency(),
+  };
+  if (Array.isArray(chatContext) && chatContext.length > 0) {
+    body.chat_context = chatContext;
+  }
+  if (dates) {
+    body.dates = dates;
+  }
+
   const response = await apiFetch(`/api/trips/explore`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(accessToken),
     },
-    body: JSON.stringify({
-      query,
-      user_currency: user_currency || detectBrowserCurrency(),
-    }),
+    body: JSON.stringify(body),
   });
 
   if (!response.ok) {
@@ -651,22 +739,32 @@ export const upsertPlannerJournal = async ({
   messages = [],
   trip_request = null,
   trip_data = null,
+  board_items = null,
+  dates = null,
 }) => {
+  const body = {
+    journal_id,
+    title,
+    active_destination,
+    spreads,
+    messages,
+    trip_request,
+    trip_data,
+  };
+  if (Array.isArray(board_items)) {
+    body.board_items = board_items;
+  }
+  if (dates !== null && dates !== undefined) {
+    body.dates = dates;
+  }
+
   const response = await apiFetch(`/api/planner/journals`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(accessToken),
     },
-    body: JSON.stringify({
-      journal_id,
-      title,
-      active_destination,
-      spreads,
-      messages,
-      trip_request,
-      trip_data,
-    }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     throw await createApiError(response);
@@ -725,6 +823,113 @@ export const deleteSavedPlace = async ({ accessToken, place_key }) => {
       },
     }
   );
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const fetchPlannerPhoto = async ({ query, kind = "named" }) => {
+  if (!query) return null;
+  const params = new URLSearchParams({
+    q: query,
+    kind: kind || "named",
+  });
+  try {
+    const response = await apiFetch(
+      `/api/planner/photo?${params.toString()}`,
+      {},
+      { timeoutMs: 12000 }
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const payload = await response.json();
+    return payload.data || null;
+  } catch {
+    return null;
+  }
+};
+
+export const geocodePlaces = async ({ names = [], near = null }) => {
+  if (!Array.isArray(names) || names.length === 0) {
+    return { points: [] };
+  }
+  const response = await apiFetch(
+    `/api/planner/geocode`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        names,
+        near: near || null,
+      }),
+    },
+    { timeoutMs: 20000 }
+  );
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data || { points: [] };
+};
+
+export const runItineraryBoardAgent = async ({
+  prompt,
+  dates = null,
+  days = null,
+  context = null,
+  seed = null,
+  items = [],
+  accessToken = null,
+}) => {
+  const response = await apiFetch(`/api/planner/itinerary/agent`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      prompt,
+      dates: dates || null,
+      days: days || null,
+      context: context || null,
+      seed: seed || null,
+      items: Array.isArray(items) ? items : [],
+    }),
+  });
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const askPlannerBoard = async ({
+  prompt,
+  place = null,
+  dates = null,
+  saved = [],
+  context = null,
+  accessToken = null,
+}) => {
+  const response = await apiFetch(`/api/planner/ask`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      prompt,
+      place: place || null,
+      dates: dates || null,
+      saved: Array.isArray(saved) ? saved : [],
+      context: context || null,
+    }),
+  });
   if (!response.ok) {
     throw await createApiError(response);
   }

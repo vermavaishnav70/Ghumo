@@ -128,7 +128,10 @@ export const formatCurrencyAmount = (amount, currencyCode = "USD") => {
   const code = String(currencyCode || "USD").toUpperCase();
   const num = Number(amount || 0);
   const rounded = Number.isFinite(num) ? Math.round(num) : 0;
-  const formatted = rounded.toLocaleString();
+  const formatted =
+    code === "INR"
+      ? rounded.toLocaleString("en-IN")
+      : rounded.toLocaleString("en-US");
   const symbol = CURRENCY_SYMBOLS[code];
   if (symbol) {
     return `${symbol}${formatted}`;
@@ -166,4 +169,125 @@ export const convertCostFieldAmount = (
     return val;
   }
   return Math.round(val / fxRate);
+};
+
+export const BUDGET_CURRENCIES = [
+  "USD",
+  "INR",
+  "EUR",
+  "GBP",
+  "JPY",
+  "AUD",
+  "CAD",
+  "SGD",
+  "AED",
+];
+
+export const APPROX_FX_FROM_USD = {
+  USD: 1,
+  INR: 85,
+  EUR: 0.92,
+  GBP: 0.79,
+  JPY: 155,
+  AUD: 1.54,
+  CAD: 1.38,
+  SGD: 1.34,
+  AED: 3.67,
+  CHF: 0.88,
+  TRY: 35,
+  THB: 34,
+  KRW: 1380,
+};
+
+const pickNiceStep = (rate) => {
+  if (rate >= 500) return 50000;
+  if (rate >= 100) return 10000;
+  if (rate >= 40) return 5000;
+  if (rate >= 15) return 1000;
+  if (rate >= 3) return 500;
+  return 100;
+};
+
+const roundToStep = (value, step) =>
+  Math.max(step, Math.round(value / step) * step);
+
+export const resolveBudgetFxRate = (
+  currencyCode = "USD",
+  { liveCurrency = null, liveFxRate = null } = {}
+) => {
+  const code = String(currencyCode || "USD").toUpperCase();
+  if (code === "USD") return 1;
+  if (
+    liveCurrency &&
+    String(liveCurrency).toUpperCase() === code &&
+    Number(liveFxRate) > 0
+  ) {
+    return Number(liveFxRate);
+  }
+  return APPROX_FX_FROM_USD[code] || 1;
+};
+
+export const getBudgetSliderConfig = (
+  currencyCode = "USD",
+  { liveCurrency = null, liveFxRate = null } = {}
+) => {
+  const code = String(currencyCode || "USD").toUpperCase();
+  const rate = resolveBudgetFxRate(code, { liveCurrency, liveFxRate });
+
+  if (code === "INR") {
+    return {
+      currency: "INR",
+      rate,
+      step: 2000,
+      min: 10000,
+      max: 500000,
+      ticks: [10000, 120000, 280000, 500000],
+    };
+  }
+
+  const step = pickNiceStep(rate);
+  const min = roundToStep(400 * rate, step);
+  const max = roundToStep(12000 * rate, step);
+  const tick2 = roundToStep(2500 * rate, step);
+  const tick3 = roundToStep(5500 * rate, step);
+  return {
+    currency: code,
+    rate,
+    step,
+    min,
+    max,
+    ticks: [min, tick2, tick3, max],
+  };
+};
+
+export const usdToSliderValue = (usdAmount, config) => {
+  const step = config?.step || 100;
+  const raw = (Number(usdAmount) || 1200) * (config?.rate || 1);
+  const stepped = Math.round((raw - config.min) / step) * step + config.min;
+  return Math.max(config.min, Math.min(config.max, stepped));
+};
+
+export const sliderValueToUsd = (localValue, config) => {
+  const rate = config?.rate || 1;
+  return Math.max(100, Math.min(12000, Number(localValue) / rate));
+};
+
+export const describeBudgetTierFromUsd = (
+  usdAmount,
+  currencyCode = "USD",
+  localAmount = null
+) => {
+  const code = String(currencyCode || "USD").toUpperCase();
+  if (code === "INR" && Number.isFinite(Number(localAmount))) {
+    const inr = Number(localAmount);
+    if (inr <= 50000) return { label: "Backpacker", tier: "Low" };
+    if (inr <= 160000) return { label: "Balanced", tier: "Medium" };
+    if (inr <= 320000) return { label: "Comfort", tier: "High" };
+    return { label: "Luxury", tier: "High" };
+  }
+  const n = Number(usdAmount) || 1200;
+  if (n <= 1200) return { label: "Backpacker", tier: "Low" };
+  if (n <= 3200) return { label: "Balanced", tier: "Medium" };
+  if (n <= 6000) return { label: "Comfort", tier: "High" };
+  return { label: "Luxury", tier: "High" };
 };
