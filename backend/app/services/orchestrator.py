@@ -15,6 +15,7 @@ from app.schemas.trips import (
     TripPlanMeta,
     TripPlanRequest,
 )
+from app.domains.chat.intake_service import analyze_trip_intake_with_llm
 from app.services.agent_graph import TripAgentWorkflow
 from app.services.cache import TTL_PLAN_RESPONSE, TTLCache, make_cache_key
 from app.services.duffel_client import DuffelClient
@@ -24,7 +25,6 @@ from app.services.guardrails import (
     guard_trip_plan_request,
 )
 from app.services.providers.base import AIProvider
-from app.services.travel_tools import parse_trip_intake
 from app.services.weather import WeatherService
 
 
@@ -61,6 +61,10 @@ class TripPlanningOrchestrator:
     def provider_names(self) -> list[str]:
         return self._workflow.provider_names
 
+    @property
+    def router(self):
+        return self._workflow._router  # noqa: SLF001
+
     @staticmethod
     def _plan_cache_key(clean_request: TripPlanRequest) -> str:
         return make_cache_key(
@@ -84,7 +88,10 @@ class TripPlanningOrchestrator:
 
     async def analyze_intake(self, payload: TripIntakeRequest) -> TripIntakeData:
         sanitized_payload, _, _ = guard_intake_request(payload)
-        return parse_trip_intake(sanitized_payload)
+        return await analyze_trip_intake_with_llm(
+            sanitized_payload,
+            router=self._workflow._router,  # noqa: SLF001
+        )
 
     async def plan_trip(self, request: TripPlanRequest) -> PlannedTripResult:
         settings = get_settings()

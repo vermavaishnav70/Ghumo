@@ -86,6 +86,7 @@ const ExploreView = ({
   exploring,
   exploreError,
   heartedIds,
+  isAuthenticated,
   onExplore,
   onToggleHeart,
   onSelectDetail,
@@ -98,6 +99,9 @@ const ExploreView = ({
     event.preventDefault();
     const trimmed = query.trim();
     if (!trimmed || exploring) return;
+    if (isAuthenticated) {
+      setQuery("");
+    }
     const ok = await onExplore(trimmed);
     if (ok) {
       setQuery("");

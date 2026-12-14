@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowRightIcon } from "../Common/Icons.jsx";
+import { convertUsdAmount, formatCurrencyAmount } from "../../utils/currency.js";
 
 const CHAT_STARTERS = [
   {
@@ -79,20 +80,41 @@ const ChatView = ({
   chatError,
   activeTripData,
   activeTripRequest,
+  isAuthenticated,
   onSendMessage,
   onAnswerClarification,
   onOpenItinerary,
 }) => {
   const [input, setInput] = useState("");
+  const [draftAnswers, setDraftAnswers] = useState({});
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     const trimmed = input.trim();
     if (!trimmed || sending) return;
+    if (isAuthenticated) {
+      setInput("");
+    }
     const sent = await onSendMessage(trimmed);
     if (sent) {
       setInput("");
     }
+  };
+
+  const handleSelectOption = (msgIdx, field, option) => {
+    setDraftAnswers((prev) => ({
+      ...prev,
+      [msgIdx]: {
+        ...(prev[msgIdx] || {}),
+        [field]: option,
+      },
+    }));
+  };
+
+  const handleConfirmSelections = async (msgIdx, questions) => {
+    const selected = draftAnswers[msgIdx] || {};
+    if (Object.keys(selected).length === 0 || sending) return;
+    await onAnswerClarification(selected, questions);
   };
 
   const renderTrustLabel = (option, fallback) => {
@@ -151,6 +173,13 @@ const ChatView = ({
             const topStay = planSnapshot?.stays?.[0];
             const totalEst = planSnapshot?.cost_breakdown?.estimated_total;
             const currency = planSnapshot?.cost_breakdown?.currency || "USD";
+            const fxRate = Number(
+              planSnapshot?.cost_breakdown?.fx_rate_from_usd || 1
+            );
+            const selectableCount = (msg.questions || []).filter(
+              (q) => q.options?.length > 0
+            ).length;
+            const selectedCount = Object.keys(draftAnswers[idx] || {}).length;
             const guardAlerts = (planSnapshot?.guardrail_report?.events || []).filter(
               (evt) => evt.severity === "warning" || evt.severity === "blocked"
             );
@@ -161,26 +190,53 @@ const ChatView = ({
 
                 {msg.questions?.length ? (
                   <div className="planner-clarify-box">
-                    {msg.questions.map((q) => (
-                      <div key={q.field} className="planner-clarify-question">
-                        <label>{q.question}</label>
-                        {q.options?.length ? (
-                          <div className="planner-followups-row" style={{ marginTop: 0 }}>
-                            {q.options.map((opt) => (
-                              <button
-                                key={opt}
-                                type="button"
-                                className="planner-followup-chip"
-                                disabled={sending}
-                                onClick={() => onAnswerClarification(q.field, opt)}
-                              >
-                                {opt}
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
+                    {msg.questions.map((q) => {
+                      const chosen = (draftAnswers[idx] || {})[q.field];
+                      const isLatestCard = idx === messages.length - 1;
+                      return (
+                        <div key={q.field} className="planner-clarify-question">
+                          <label>{q.question}</label>
+                          {q.options?.length ? (
+                            <div className="planner-followups-row" style={{ marginTop: 0 }}>
+                              {q.options.map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  className={`planner-followup-chip ${
+                                    chosen === opt ? "selected" : ""
+                                  }`}
+                                  disabled={sending || !isLatestCard}
+                                  onClick={() =>
+                                    handleSelectOption(idx, q.field, opt)
+                                  }
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+
+                    {idx === messages.length - 1 && selectableCount > 0 ? (
+                      <div className="planner-clarify-footer">
+                        <span className="planner-clarify-count">
+                          {selectedCount} of {selectableCount} selected
+                        </span>
+                        <button
+                          type="button"
+                          className="planner-primary-pill coral"
+                          disabled={sending || selectedCount < selectableCount}
+                          onClick={() =>
+                            handleConfirmSelections(idx, msg.questions)
+                          }
+                        >
+                          <span>Continue</span>
+                          <ArrowRightIcon size={14} />
+                        </button>
                       </div>
-                    ))}
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -193,7 +249,7 @@ const ChatView = ({
                       </h3>
                       {totalEst !== undefined ? (
                         <span className="planner-spread-pill tabular">
-                          Est. {currency === "USD" ? `$${Number(totalEst).toLocaleString()}` : `${currency} ${Number(totalEst).toLocaleString()}`}
+                          Est. {formatCurrencyAmount(totalEst, currency)}
                         </span>
                       ) : null}
                     </div>
@@ -209,7 +265,14 @@ const ChatView = ({
                         <span>Flight · {renderTrustLabel(topFlight, "Estimated")}</span>
                         <strong>
                           {topFlight
-                            ? `${topFlight.airline} ($${Number(topFlight.price || 0).toLocaleString()})`
+                            ? `${topFlight.airline} (${formatCurrencyAmount(
+                                convertUsdAmount(topFlight.total_price, {
+                                  displayCurrency: currency,
+                                  localCurrency: currency,
+                                  fxRate,
+                                }),
+                                currency
+                              )})`
                             : "Compare in Bookings"}
                         </strong>
                       </div>
@@ -217,7 +280,14 @@ const ChatView = ({
                         <span>Stay · {renderTrustLabel(topStay, "Estimated")}</span>
                         <strong>
                           {topStay
-                            ? `${topStay.name} ($${Number(topStay.price_per_night || 0)}/nt)`
+                            ? `${topStay.name} (${formatCurrencyAmount(
+                                convertUsdAmount(topStay.price_per_night, {
+                                  displayCurrency: currency,
+                                  localCurrency: currency,
+                                  fxRate,
+                                }),
+                                currency
+                              )}/nt)`
                             : "Compare in Bookings"}
                         </strong>
                       </div>

@@ -61,6 +61,13 @@ const ItineraryScreen = () => {
   const [workspaceTab, setWorkspaceTab] = useState("timeline");
   const [liveStep, setLiveStep] = useState("");
   const [initialSelections, setInitialSelections] = useState(null);
+  const localCurrency = (data?.cost_breakdown?.currency || "USD").toUpperCase();
+  const fxRate = Number(data?.cost_breakdown?.fx_rate_from_usd || 1);
+  const [displayCurrency, setDisplayCurrency] = useState(localCurrency);
+
+  useEffect(() => {
+    setDisplayCurrency(localCurrency);
+  }, [localCurrency]);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -775,6 +782,11 @@ const ItineraryScreen = () => {
             <div className="itinerary-toolbar">
               <div className="itinerary-toolbar-top">
                 <div className="itinerary-toolbar-copy">
+                  {isSavedMode ? (
+                    <Link to="/saved-trips" className="itinerary-back-link">
+                      ← Saved itineraries
+                    </Link>
+                  ) : null}
                   <h1 className="itinerary-toolbar-title">
                     {isSavedMode
                       ? savedTrip?.title || "Saved Trip Folio"
@@ -852,10 +864,17 @@ const ItineraryScreen = () => {
               onSubmitFeedback={handleSubmitFeedback}
               updatingOptions={updatingOptions}
               approvingBooking={approvingBooking}
+              displayCurrency={displayCurrency}
+              onDisplayCurrencyChange={setDisplayCurrency}
             >
               <div className="cards-wrapper">
                 {itineraries?.map((itinerary, index) => (
-                  <Card itinerary={itinerary} key={index} />
+                  <Card
+                    itinerary={itinerary}
+                    key={index}
+                    currency={displayCurrency}
+                    fxRate={displayCurrency === "USD" ? 1 : fxRate}
+                  />
                 ))}
               </div>
             </AgenticBookingHub>
@@ -917,10 +936,12 @@ const ItineraryScreen = () => {
     return (
       <div className="itinerary-screen">
         <BrandHeader />
-        <AuthPrompt
-          title="Session expired"
-          description="Sign in again to continue working with your saved itineraries."
-        />
+        <div className="itinerary-auth-card">
+          <AuthPrompt
+            title="Session expired"
+            description="Sign in again to continue working with your saved itineraries."
+          />
+        </div>
       </div>
     );
   }
@@ -928,10 +949,12 @@ const ItineraryScreen = () => {
     return (
       <div className="itinerary-screen">
         <BrandHeader />
-        <AuthPrompt
-          title="Sign in to open this itinerary"
-          description="Saved trips belong to your account, so you’ll need to sign in before we can load this one."
-        />
+        <div className="itinerary-auth-card">
+          <AuthPrompt
+            title="Sign in to open this itinerary"
+            description="Saved trips belong to your account, so you’ll need to sign in before we can load this one."
+          />
+        </div>
       </div>
     );
   }

@@ -1,46 +1,46 @@
 :root {
-  --bg-sandstone: #FAF8F4;
+  --bg-sandstone: #FFFFFF;
   --bg-ivory: #FFFFFF;
-  --bg-buff: #F1EDE5;
-  --bg-buff-hover: #E6DFD3;
+  --bg-buff: #F6F6F6;
+  --bg-buff-hover: #EFEFEF;
 
-  --ink-primary: #182328;
-  --ink-secondary: #455359;
-  --ink-muted: #5D6B71;
+  --ink-primary: #111111;
+  --ink-secondary: #555555;
+  --ink-muted: #848484;
 
-  --rule-soft: rgba(24, 35, 40, 0.12);
-  --rule-mid: rgba(24, 35, 40, 0.22);
-  --rule-strong: #182328;
-  --border-card: rgba(24, 35, 40, 0.14);
+  --rule-soft: rgba(17, 17, 17, 0.07);
+  --rule-mid: rgba(17, 17, 17, 0.14);
+  --rule-strong: #111111;
+  --border-card: #EFEFEF;
 
-  --saffron: #C9491E;
-  --saffron-hover: #B23D16;
-  --saffron-accent: #E25B2D;
-  --saffron-tint: #FDF0EA;
-  --saffron-ink: #9E3310;
+  --saffron: #EC6361;
+  --saffron-hover: #DF514F;
+  --saffron-accent: #EC6361;
+  --saffron-tint: #FFF2F1;
+  --saffron-ink: #B33B39;
 
-  --pine: #155B4F;
-  --pine-tint: #E2F1EC;
-  --pine-ink: #0E453B;
+  --pine: #16654A;
+  --pine-tint: #EEF7F3;
+  --pine-ink: #13533D;
 
-  --terracotta: #CC4B21;
-  --terracotta-tint: #FDECE6;
-  --terracotta-ink: #9E310F;
+  --terracotta: #D9534F;
+  --terracotta-tint: #FFF3F2;
+  --terracotta-ink: #A63432;
 
-  --coastal: #1A6496;
-  --coastal-tint: #E7F2FA;
-  --coastal-ink: #124B73;
+  --coastal: #2563EB;
+  --coastal-tint: #EFF6FF;
+  --coastal-ink: #1D4ED8;
 
   --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --radius-sm: 8px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 22px;
 
-  --shadow-paper: 0 14px 36px -12px rgba(24, 35, 40, 0.13), 0 4px 12px -4px rgba(24, 35, 40, 0.06);
-  --shadow-lift: 0 20px 44px -14px rgba(24, 35, 40, 0.18), 0 6px 14px -4px rgba(24, 35, 40, 0.08);
+  --shadow-paper: 0 6px 24px rgba(17, 17, 17, 0.04);
+  --shadow-lift: 0 14px 32px rgba(17, 17, 17, 0.08);
 
   font-family: var(--font-sans);
   line-height: 1.55;

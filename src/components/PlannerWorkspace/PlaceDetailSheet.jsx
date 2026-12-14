@@ -1,4 +1,8 @@
+import { useEffect } from "react";
 import { ExternalLinkIcon } from "../Common/Icons.jsx";
+
+const isSafeHttpUrl = (value) =>
+  typeof value === "string" && /^https?:\/\//i.test(value.trim());
 
 const PlaceDetailSheet = ({
   item,
@@ -7,6 +11,17 @@ const PlaceDetailSheet = ({
   onClose,
   onBuildTripFromItem,
 }) => {
+  useEffect(() => {
+    if (!item) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [item, onClose]);
+
   if (!item) return null;
 
   const isStay = item.kind === "stay";
@@ -97,7 +112,7 @@ const PlaceDetailSheet = ({
             </button>
           ) : null}
 
-          {item.provider_url ? (
+          {isSafeHttpUrl(item.provider_url) ? (
             <a
               href={item.provider_url}
               target="_blank"

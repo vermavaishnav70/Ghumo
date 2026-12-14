@@ -1,8 +1,20 @@
 import { ClockIcon, PinIcon } from "../Icons.jsx";
+import { convertUsdAmount, formatCurrencyAmount } from "../../../utils/currency.js";
 import "./style.css";
 
-const ActivityCard = ({ activity, activityNumber, isLast = false }) => {
-  const price = Number(activity?.price) || 0;
+const ActivityCard = ({
+  activity,
+  activityNumber,
+  isLast = false,
+  currency = "USD",
+  fxRate = 1,
+}) => {
+  const rawPrice = Number(activity?.price) || 0;
+  const convertedPrice = convertUsdAmount(rawPrice, {
+    displayCurrency: currency,
+    localCurrency: currency,
+    fxRate,
+  });
 
   return (
     <div className="activity-timeline-item">
@@ -24,7 +36,9 @@ const ActivityCard = ({ activity, activityNumber, isLast = false }) => {
               <span>{activity?.duration}</span>
             </span>
             <span className="activity-price-pill tabular">
-              {price === 0 ? "Free" : `$${price}`}
+              {rawPrice === 0
+                ? "Free"
+                : formatCurrencyAmount(convertedPrice, currency)}
             </span>
           </div>
         </div>

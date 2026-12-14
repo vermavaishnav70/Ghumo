@@ -1,70 +1,86 @@
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../../context/AuthContext.jsx";
 import { GhumoMark } from "../Icons.jsx";
 import "./style.css";
 
-const getAvatarLabel = (user) => {
-  const email = user?.email?.trim();
-  if (email) {
-    return email[0].toUpperCase();
-  }
-  return "U";
-};
-
 const BrandHeader = () => {
-  const { user } = useAuth();
+  const { signOut, user } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
+
+  const isSaved = location.pathname.startsWith("/saved-trips");
+  const isChat =
+    location.pathname.startsWith("/chat") ||
+    location.pathname === "/planner" ||
+    location.pathname === "/planner/";
+  const isItinerary =
+    location.pathname.startsWith("/itinerary") ||
+    location.pathname.includes("/planner/itinerary") ||
+    location.pathname.startsWith("/your-itinerary");
+  const isExplore =
+    location.pathname === "/" ||
+    location.pathname.startsWith("/explore") ||
+    location.pathname.includes("/planner/explore");
 
   return (
     <header className="brand-header">
       <div className="brand-header-container">
-        <Link to="/" className="brand-header-inner">
-          <GhumoMark size={36} />
-          <div className="brand-name-wrapper">
+        <div className="brand-header-left">
+          <Link to="/" className="brand-header-pill" aria-label="Ghumo Home">
+            <GhumoMark size={26} />
             <span className="brand-name">Ghumo</span>
-            <span className="brand-tag">Trip Dispatch</span>
-          </div>
-        </Link>
+          </Link>
+        </div>
 
-        <nav className="brand-nav" aria-label="Primary navigation">
-          <Link
-            to="/"
-            className={`brand-nav-link ${
-              location.pathname === "/" ||
-              location.pathname.startsWith("/explore") ||
-              location.pathname.startsWith("/chat") ||
-              location.pathname.startsWith("/itinerary") ||
-              location.pathname.startsWith("/planner")
-                ? "active"
-                : ""
-            }`}
-          >
-            Planner
-          </Link>
-          <Link
-            to="/saved-trips"
-            className={`brand-nav-link ${
-              location.pathname.startsWith("/saved-trips") ? "active" : ""
-            }`}
-          >
-            Saved Trips
-          </Link>
-          {user ? (
-            <Link
-              aria-label="Open saved trips"
-              className="brand-avatar-link"
-              to="/saved-trips"
-              title={user.email || "Saved trips"}
+        <div className="brand-header-center">
+          <nav className="brand-nav" aria-label="Primary navigation">
+            <button
+              type="button"
+              className={`brand-nav-link ${isExplore ? "active" : ""}`}
+              onClick={() => navigate("/")}
             >
-              {getAvatarLabel(user)}
-            </Link>
+              Explore
+            </button>
+            <button
+              type="button"
+              className={`brand-nav-link ${isChat ? "active" : ""}`}
+              onClick={() => navigate("/chat")}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              className={`brand-nav-link ${isItinerary ? "active" : ""}`}
+              onClick={() => navigate("/itinerary")}
+            >
+              Itinerary
+            </button>
+            <button
+              type="button"
+              className={`brand-nav-link ${isSaved ? "active" : ""}`}
+              onClick={() => navigate("/saved-trips")}
+            >
+              Saved
+            </button>
+          </nav>
+        </div>
+
+        <div className="brand-header-right">
+          {user ? (
+            <button
+              type="button"
+              className="brand-signin-pill"
+              onClick={() => signOut()}
+            >
+              Sign out
+            </button>
           ) : (
-            <Link to="/saved-trips" className="brand-signin-pill">
+            <Link to="/saved-trips" className="brand-signin-pill primary">
               Sign in
             </Link>
           )}
-        </nav>
+        </div>
       </div>
     </header>
   );

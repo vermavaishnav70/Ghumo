@@ -2,16 +2,71 @@ import asyncio
 import httpx
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_orchestrator
 from app.main import create_app
 from app.schemas.auth import AuthenticatedUser
 from app.services.explore_service import get_ambient_weather_line
+from app.services.orchestrator import TripPlanningOrchestrator
+from app.services.providers.base import AIProvider
 
 
-def _make_authed_client() -> TestClient:
+class StubExploreLLMProvider(AIProvider):
+    def __init__(self) -> None:
+        super().__init__(name="gemini", model_name="gemini-2.5-flash-lite")
+        self.called = False
+
+    async def generate_itinerary(self, *, system_instruction: str, prompt: str) -> dict:
+        return {"itinerary": []}
+
+    async def extract_structured(self, *, system_instruction: str, prompt: str, schema):
+        self.called = True
+        return {
+            "destination": "Shillong",
+            "region_label": "Meghalaya · India",
+            "headline": "Pine-scented hills, vinyl cafes, and misty waterfalls",
+            "editorial_lead": (
+                "Shillong pairs cloud-draped pine ridges with warm Khasi hospitality "
+                "and cozy acoustic coffee rooms."
+            ),
+            "season_note": "Crisp skies October–March or lush waterfalls June–September.",
+            "weather_hint": "Cool highland air around 14–21°C",
+            "places": [
+                {
+                    "title": "Laitlum Canyons",
+                    "subtitle": "Sweeping emerald gorge above the clouds",
+                    "neighborhood": "East Khasi Hills",
+                    "best_hour": "07:00 – 09:30 AM",
+                    "note": "Arrive before valley mist rises for clear views across terraced ridges.",
+                },
+                {
+                    "title": "Dylan’s Cafe & Laitumkhrah Lanes",
+                    "subtitle": "Neighborhood bakeries & live acoustic corners",
+                    "neighborhood": "Laitumkhrah",
+                    "best_hour": "04:00 – 07:00 PM",
+                    "note": "Unhurried afternoon coffee stop paired with local momos and music.",
+                },
+                {
+                    "title": "Ward’s Lake Pine Walk",
+                    "subtitle": "Wooden footbridge & botanical garden loop",
+                    "neighborhood": "Police Bazar",
+                    "best_hour": "08:00 – 10:00 AM",
+                    "note": "A calm morning loop beneath century-old conifers.",
+                },
+            ],
+            "follow_ups": [
+                "4 days in Shillong and Cherrapunji",
+                "Slow cafe and waterfall itinerary in Meghalaya",
+            ],
+        }
+
+
+def _make_authed_client(*, providers: list[AIProvider] | None = None) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
         id="user-test-1", email="traveler@example.com"
+    )
+    app.dependency_overrides[get_orchestrator] = lambda: TripPlanningOrchestrator(
+        providers=providers or [],
     )
     return TestClient(app)
 
@@ -50,8 +105,25 @@ def test_planner_send_endpoints_require_authentication():
     assert stream_res.status_code == 401
 
 
-def test_explore_curated_destination_returns_editorial_spread():
-    client = _make_authed_client()
+def test_explore_uses_live_llm_provider_when_configured():
+    provider = StubExploreLLMProvider()
+    client = _make_authed_client(providers=[provider])
+
+    response = client.post(
+        "/api/trips/explore",
+        json={"query": "Misty weekend in Shillong with cafes"},
+    )
+    assert response.status_code == 200
+    assert provider.called is True
+    data = response.json()["data"]
+    assert data["destination"] == "Shillong"
+    assert any(p["title"] == "Laitlum Canyons" for p in data["places"])
+    assert len(data["stays"]) >= 1
+    assert all(stay["trust_level"] in ("ESTIMATED", "HANDOFF") for stay in data["stays"])
+
+
+def test_explore_curated_destination_fallback_when_no_llm_configured():
+    client = _make_authed_client(providers=[])
 
     response = client.post("/api/trips/explore", json={"query": "Kyoto in autumn"})
     assert response.status_code == 200
@@ -67,7 +139,7 @@ def test_explore_curated_destination_returns_editorial_spread():
 
 
 def test_explore_arbitrary_destination_returns_dynamic_spread():
-    client = _make_authed_client()
+    client = _make_authed_client(providers=[])
 
     response = client.post(
         "/api/trips/explore",
@@ -83,7 +155,7 @@ def test_explore_arbitrary_destination_returns_dynamic_spread():
 
 
 def test_explore_blocks_prompt_injection_with_400():
-    client = _make_authed_client()
+    client = _make_authed_client(providers=[])
 
     response = client.post(
         "/api/trips/explore",
@@ -96,7 +168,7 @@ def test_explore_blocks_prompt_injection_with_400():
 
 
 def test_explore_redacts_pii_from_query():
-    client = _make_authed_client()
+    client = _make_authed_client(providers=[])
 
     response = client.post(
         "/api/trips/explore",

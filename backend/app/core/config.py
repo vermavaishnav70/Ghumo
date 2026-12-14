@@ -1,9 +1,13 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import os
+from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
 
+_BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
+if _BACKEND_ENV.exists():
+    load_dotenv(_BACKEND_ENV, override=False)
 load_dotenv(find_dotenv(usecwd=True), override=False)
 
 
@@ -24,11 +28,11 @@ class Settings:
     primary_provider: str = "gemini"
     fallback_provider: str = "groq"
     request_timeout_s: float = 35.0
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_fast_model: str = "gemini-2.5-flash-lite"
-    gemini_pro_model: str = "gemini-2.5-pro"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fast_model: str = "gemini-3.5-flash-lite"
+    gemini_pro_model: str = "gemini-4-hydrogen"
     groq_model: str = "openai/gpt-oss-120b"
-    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_fast_model: str = "openai/gpt-oss-120b"
     supabase_url: str | None = None
     supabase_anon_key: str | None = None
     tavily_api_key: str | None = None
@@ -38,6 +42,10 @@ class Settings:
     duffel_access_token: str | None = None
     checkpoint_db_path: str = ":memory:"
     cache_db_path: str | None = None
+    upstash_redis_rest_url: str | None = None
+    upstash_redis_rest_token: str | None = None
+    cache_key_prefix: str = "wanderlust:"
+    cache_redis_timeout_s: float = 2.0
     enable_plan_cache: bool = True
     max_tavily_calls_per_trip: int = 6
     max_tool_calls_per_trip: int = 12
@@ -72,11 +80,11 @@ def get_settings() -> Settings:
         primary_provider=os.getenv("PRIMARY_PROVIDER", "gemini"),
         fallback_provider=os.getenv("FALLBACK_PROVIDER", "groq"),
         request_timeout_s=float(os.getenv("REQUEST_TIMEOUT_S", "35")),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        gemini_fast_model=os.getenv("GEMINI_FAST_MODEL", "gemini-2.5-flash-lite"),
-        gemini_pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro"),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        gemini_fast_model=os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"),
+        gemini_pro_model=os.getenv("GEMINI_PRO_MODEL", "gemini-4-hydrogen"),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
-        groq_fast_model=os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant"),
+        groq_fast_model=os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-120b"),
         supabase_url=os.getenv("SUPABASE_URL"),
         supabase_anon_key=os.getenv("SUPABASE_ANON_KEY"),
         tavily_api_key=os.getenv("TAVILY_API_KEY"),
@@ -86,6 +94,10 @@ def get_settings() -> Settings:
         duffel_access_token=os.getenv("DUFFEL_ACCESS_TOKEN"),
         checkpoint_db_path=os.getenv("CHECKPOINT_DB_PATH", ":memory:"),
         cache_db_path=os.getenv("CACHE_DB_PATH"),
+        upstash_redis_rest_url=(os.getenv("UPSTASH_REDIS_REST_URL") or "").strip() or None,
+        upstash_redis_rest_token=(os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip() or None,
+        cache_key_prefix=os.getenv("CACHE_KEY_PREFIX", "wanderlust:").strip(),
+        cache_redis_timeout_s=float(os.getenv("CACHE_REDIS_TIMEOUT_S", "2.0")),
         enable_plan_cache=os.getenv("ENABLE_PLAN_CACHE", "true").strip().lower()
         not in {"0", "false", "no"},
         max_tavily_calls_per_trip=int(os.getenv("MAX_TAVILY_CALLS_PER_TRIP", "6")),

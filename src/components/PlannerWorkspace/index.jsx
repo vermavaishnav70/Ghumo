@@ -2,17 +2,24 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../context/AuthContext.jsx";
+import { detectBrowserCurrency } from "../../utils/currency.js";
 import {
   analyzeTripIntake,
   approveTripBooking,
+  deleteSavedPlace,
   editTrip,
   exploreDestination,
   fetchAmbientWeather,
+  getPlannerJournal,
+  listPlannerJournals,
   listSavedItineraries,
+  listSavedPlaces,
   planTripStream,
   saveItinerary,
   selectTripOptions,
   submitTripFeedback,
+  upsertPlannerJournal,
+  upsertSavedPlace,
 } from "../../utils/apiService.js";
 import AuthPrompt from "../AuthPrompt/index.jsx";
 import { ClockIcon, GhumoMark } from "../Common/Icons.jsx";
@@ -80,6 +87,10 @@ const PlannerWorkspace = () => {
   const [hubTab, setHubTab] = useState("timeline");
   const [journalsOpen, setJournalsOpen] = useState(false);
   const [localJournals, setLocalJournals] = useState(loadLocalJournals);
+  const [remoteJournals, setRemoteJournals] = useState([]);
+  const [activeJournalId, setActiveJournalId] = useState(
+    initialSession.activeJournalId || null
+  );
   const [remoteTrips, setRemoteTrips] = useState([]);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -118,6 +129,18 @@ const PlannerWorkspace = () => {
       setAuthModalOpen(false);
     }
   }, [accessToken, authModalOpen, user]);
+
+  // Allow Escape key to dismiss the sign-in modal
+  useEffect(() => {
+    if (!authModalOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setAuthModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [authModalOpen]);
 
   const requireAuth = useCallback(
     (reason = DEFAULT_AUTH_COPY) => {
@@ -164,6 +187,7 @@ const PlannerWorkspace = () => {
           intakeSpec,
           intakeAnswers,
           lastPrompt,
+          activeJournalId,
           activeTripRequest,
           activeTripData,
         })
@@ -178,6 +202,7 @@ const PlannerWorkspace = () => {
     intakeSpec,
     intakeAnswers,
     lastPrompt,
+    activeJournalId,
     activeTripRequest,
     activeTripData,
   ]);
@@ -221,10 +246,11 @@ const PlannerWorkspace = () => {
     };
   }, []);
 
-  // Load saved Supabase trips when signed in
+  // Load saved Supabase trips, journals, and hearted places when signed in
   useEffect(() => {
     if (!accessToken) {
       setRemoteTrips([]);
+      setRemoteJournals([]);
       return;
     }
     listSavedItineraries(accessToken)
@@ -232,14 +258,91 @@ const PlannerWorkspace = () => {
         if (Array.isArray(list)) setRemoteTrips(list.slice(0, 8));
       })
       .catch(() => {});
+
+    listPlannerJournals(accessToken)
+      .then((list) => {
+        if (Array.isArray(list)) setRemoteJournals(list.slice(0, 10));
+      })
+      .catch(() => {});
+
+    listSavedPlaces(accessToken)
+      .then((list) => {
+        if (!Array.isArray(list) || !list.length) return;
+        const remotePlaces = list
+          .map((item) => item.place)
+          .filter(Boolean);
+        setHeartedItems((prev) => {
+          const seen = new Set(remotePlaces.map((p) => p.id));
+          const merged = [...remotePlaces];
+          for (const localItem of prev) {
+            if (!seen.has(localItem.id)) {
+              merged.push(localItem);
+            }
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
   }, [accessToken]);
+
+  const syncRemoteJournal = useCallback(
+    async ({
+      title,
+      activeDestination = null,
+      nextSpreads = spreads,
+      nextMessages = messages,
+      nextTripRequest = activeTripRequest,
+      nextTripData = activeTripData,
+    }) => {
+      if (!accessToken || !title) return;
+      try {
+        const saved = await upsertPlannerJournal({
+          accessToken,
+          journal_id: activeJournalId,
+          title,
+          active_destination: activeDestination,
+          spreads: nextSpreads.slice(0, 6),
+          messages: nextMessages.slice(-24).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          trip_request: nextTripRequest,
+          trip_data: nextTripData,
+        });
+        if (saved?.id) {
+          setActiveJournalId(saved.id);
+          setRemoteJournals((prev) => {
+            const summary = {
+              id: saved.id,
+              title: saved.title,
+              active_destination: saved.active_destination,
+              created_at: saved.created_at,
+              updated_at: saved.updated_at,
+            };
+            return [summary, ...prev.filter((j) => j.id !== saved.id)].slice(0, 10);
+          });
+        }
+      } catch {
+        // Non-blocking sync (graceful if planner_journals table not migrated yet)
+      }
+    },
+    [
+      accessToken,
+      activeJournalId,
+      activeTripData,
+      activeTripRequest,
+      messages,
+      spreads,
+    ]
+  );
 
   const snapshotCurrentJournal = useCallback(
     (req, tripData) => {
       if (!req?.destination || !tripData) return;
+      const title = `${req.destination} · ${req.number_of_days || 3} Days`;
       const entry = {
         id: `journal-${Date.now()}`,
-        title: `${req.destination} · ${req.number_of_days || 3} Days`,
+        title,
         updatedAt: new Date().toLocaleDateString(),
         tripRequest: req,
         tripData,
@@ -255,18 +358,40 @@ const PlannerWorkspace = () => {
         }
         return next;
       });
+      syncRemoteJournal({
+        title,
+        activeDestination: req.destination,
+        nextTripRequest: req,
+        nextTripData: tripData,
+      });
     },
-    [heartedItems]
+    [heartedItems, syncRemoteJournal]
   );
 
   const handleToggleHeart = (item) => {
-    setHeartedItems((prev) => {
-      const exists = prev.some((existing) => existing.id === item.id);
+    const exists = heartedItems.some((existing) => existing.id === item.id);
+    setHeartedItems((prev) =>
+      exists
+        ? prev.filter((existing) => existing.id !== item.id)
+        : [...prev, item]
+    );
+    if (accessToken) {
       if (exists) {
-        return prev.filter((existing) => existing.id !== item.id);
+        deleteSavedPlace({ accessToken, place_key: item.id }).catch(() => {});
+      } else {
+        upsertSavedPlace({
+          accessToken,
+          place_key: item.id,
+          kind: item.kind || "place",
+          destination:
+            spreads[0]?.destination ||
+            activeTripRequest?.destination ||
+            item.neighborhood ||
+            null,
+          place: item,
+        }).catch(() => {});
       }
-      return [...prev, item];
-    });
+    }
   };
 
   const handleExplore = async (query) => {
@@ -282,7 +407,16 @@ const PlannerWorkspace = () => {
     setExploreError("");
     try {
       const spread = await exploreDestination({ query, accessToken });
-      setSpreads((prev) => [spread, ...prev]);
+      const nextSpreads = [spread, ...spreads];
+      setSpreads(nextSpreads);
+      syncRemoteJournal({
+        title:
+          activeTripRequest?.destination
+            ? `${activeTripRequest.destination} · ${activeTripRequest.number_of_days || 3} Days`
+            : `${spread.destination} Journal`,
+        activeDestination: spread.destination,
+        nextSpreads,
+      });
       return true;
     } catch (error) {
       if (await handleAuthError(error)) return false;
@@ -302,6 +436,8 @@ const PlannerWorkspace = () => {
       });
       setActiveTripRequest(tripReq);
       setActiveTripData(planned);
+      setIntakeSpec(null);
+      setIntakeAnswers({});
       setInitialSelections({
         flightId: planned?.booking_state?.selected_flight_id || null,
         stayId: planned?.booking_state?.selected_stay_id || null,
@@ -351,7 +487,7 @@ const PlannerWorkspace = () => {
       travelers: 2,
       itinerary_type: "City Experiences",
       budget: "Medium",
-      currency: "USD",
+      currency: detectBrowserCurrency(),
       preferences: [item.title],
       natural_language_query: `Plan a trip featuring ${item.title}`,
     };
@@ -374,7 +510,15 @@ const PlannerWorkspace = () => {
     setMessages((prev) => [...prev, { role: "user", content: text }]);
     setSendingChat(true);
     try {
-      if (activeTripData && activeTripRequest && !intakeSpec?.missing_fields?.length) {
+      const hasPendingClarification = Boolean(
+        messages[messages.length - 1]?.questions?.length
+      );
+      if (
+        activeTripData &&
+        activeTripRequest &&
+        !intakeSpec?.missing_fields?.length &&
+        !hasPendingClarification
+      ) {
         setLiveStep("Reshaping itinerary…");
         const updated = await editTrip({
           trip_request: activeTripRequest,
@@ -447,18 +591,23 @@ const PlannerWorkspace = () => {
     }
   };
 
-  const handleAnswerClarification = async (field, value) => {
+  const handleAnswerClarification = async (answersOrField, maybeValue) => {
     if (!requireAuth("Sign in to continue answering trip preferences.")) {
       return;
     }
-    const nextAnswers = { ...intakeAnswers, [field]: value };
+    const batch =
+      typeof answersOrField === "object" && answersOrField !== null
+        ? answersOrField
+        : { [answersOrField]: maybeValue };
+    const nextAnswers = { ...intakeAnswers, ...batch };
     setIntakeAnswers(nextAnswers);
     setChatError("");
-    setMessages((prev) => [...prev, { role: "user", content: `${value}` }]);
+    const summaryText = Object.values(batch).join(" · ");
+    setMessages((prev) => [...prev, { role: "user", content: summaryText }]);
     setSendingChat(true);
     try {
       const intake = await analyzeTripIntake({
-        prompt: lastPrompt || `${value}`,
+        prompt: lastPrompt || summaryText,
         current_spec: intakeSpec,
         answers: nextAnswers,
         accessToken,
@@ -512,7 +661,7 @@ const PlannerWorkspace = () => {
       travelers: 2,
       itinerary_type: "City Experiences",
       budget: "Medium",
-      currency: "USD",
+      currency: detectBrowserCurrency(),
       preferences: [],
       natural_language_query: "",
     };
@@ -699,6 +848,7 @@ const PlannerWorkspace = () => {
     setIntakeSpec(null);
     setIntakeAnswers({});
     setLastPrompt("");
+    setActiveJournalId(null);
     setActiveTripRequest(null);
     setActiveTripData(null);
     setExploreError("");
@@ -708,6 +858,23 @@ const PlannerWorkspace = () => {
     setJournalsOpen(false);
     sessionStorage.removeItem(SESSION_KEY);
     navigate("/");
+  };
+
+  const handleRestoreRemoteJournal = async (journalSummary) => {
+    if (!accessToken) return;
+    try {
+      const detail = await getPlannerJournal(accessToken, journalSummary.id);
+      if (!detail) return;
+      setActiveJournalId(detail.id);
+      setSpreads(detail.spreads || []);
+      setMessages(detail.messages || []);
+      setActiveTripRequest(detail.trip_request || null);
+      setActiveTripData(detail.trip_data || null);
+      setJournalsOpen(false);
+      navigate(detail.trip_data ? "/itinerary" : "/");
+    } catch {
+      setJournalsOpen(false);
+    }
   };
 
   const handleRestoreJournal = (journal) => {
@@ -834,6 +1001,26 @@ const PlannerWorkspace = () => {
             </button>
           </div>
 
+          {remoteJournals.length > 0 ? (
+            <>
+              <div className="planner-journal-section-label">Synced Journals</div>
+              {remoteJournals.map((journal) => (
+                <button
+                  key={journal.id}
+                  type="button"
+                  className="planner-journal-item"
+                  onClick={() => handleRestoreRemoteJournal(journal)}
+                >
+                  <strong>{journal.title}</strong>
+                  <span>
+                    {journal.active_destination || "Journal"} ·{" "}
+                    {new Date(journal.updated_at).toLocaleDateString()}
+                  </span>
+                </button>
+              ))}
+            </>
+          ) : null}
+
           <div className="planner-journal-section-label">Recent Session Plans</div>
           {localJournals.length === 0 ? (
             <p style={{ fontSize: "12.5px", color: "#888888", padding: "6px" }}>
@@ -887,6 +1074,7 @@ const PlannerWorkspace = () => {
             exploring={exploring}
             exploreError={exploreError}
             heartedIds={heartedIds}
+            isAuthenticated={Boolean(user && accessToken)}
             onExplore={handleExplore}
             onToggleHeart={handleToggleHeart}
             onSelectDetail={setSelectedDetailItem}
@@ -904,6 +1092,7 @@ const PlannerWorkspace = () => {
             chatError={chatError}
             activeTripData={activeTripData}
             activeTripRequest={activeTripRequest}
+            isAuthenticated={Boolean(user && accessToken)}
             onSendMessage={handleSendChat}
             onAnswerClarification={handleAnswerClarification}
             onOpenItinerary={() => navigate("/itinerary")}
@@ -934,6 +1123,7 @@ const PlannerWorkspace = () => {
             savingTrip={savingTrip}
             saveMessage={saveMessage}
             itineraryError={itineraryError}
+            isAuthenticated={Boolean(user && accessToken)}
             isSignedIn={Boolean(user)}
           />
         ) : null}

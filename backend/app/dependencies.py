@@ -7,6 +7,7 @@ from app.core.config import Settings, get_settings as _get_settings
 from app.core.logging import get_logger, log_event
 from app.schemas.auth import AuthenticatedUser
 from app.services.orchestrator import TripPlanningOrchestrator
+from app.domains.journals.store import SupabasePlannerStore
 from app.services.auth import AuthServiceError, SupabaseAuthService
 from app.services.cache import get_app_cache
 from app.services.duffel_client import DuffelClient
@@ -23,11 +24,22 @@ def get_settings() -> Settings:
     return _get_settings()
 
 
+def get_cache():
+    settings = get_settings()
+    return get_app_cache(
+        db_path=settings.cache_db_path,
+        upstash_url=settings.upstash_redis_rest_url,
+        upstash_token=settings.upstash_redis_rest_token,
+        key_prefix=settings.cache_key_prefix,
+        redis_timeout_s=settings.cache_redis_timeout_s,
+    )
+
+
 @lru_cache(maxsize=1)
 def get_orchestrator() -> TripPlanningOrchestrator:
     settings = get_settings()
     tier_providers = build_routed_provider_chains(settings)
-    cache = get_app_cache(settings.cache_db_path)
+    cache = get_cache()
     duffel_client = (
         DuffelClient(access_token=settings.duffel_access_token)
         if settings.duffel_access_token
@@ -44,8 +56,7 @@ def get_orchestrator() -> TripPlanningOrchestrator:
 
 @lru_cache(maxsize=1)
 def get_weather_service() -> WeatherService:
-    settings = get_settings()
-    return WeatherService(cache=get_app_cache(settings.cache_db_path))
+    return WeatherService(cache=get_cache())
 
 
 @lru_cache(maxsize=1)
@@ -70,6 +81,15 @@ def get_auth_service() -> SupabaseAuthService:
 def get_itinerary_store() -> SupabaseItineraryStore:
     settings = get_settings()
     return SupabaseItineraryStore(
+        supabase_url=settings.supabase_url,
+        supabase_anon_key=settings.supabase_anon_key,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_planner_store() -> SupabasePlannerStore:
+    settings = get_settings()
+    return SupabasePlannerStore(
         supabase_url=settings.supabase_url,
         supabase_anon_key=settings.supabase_anon_key,
     )

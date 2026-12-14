@@ -1,7 +1,12 @@
 import asyncio
 from datetime import datetime, timezone
+import json
 
+from fastapi.testclient import TestClient
 import httpx
+
+from app.dependencies import get_cache
+from app.main import create_app
 
 from app.prompts.registry import get_prompt, list_active_prompt_versions
 from app.schemas.trips import (
@@ -270,3 +275,110 @@ def test_model_router_and_plan_cache_hit_telemetry() -> None:
     assert escalated.meta.model_tier == "pro"
     assert escalated.meta.model == "gemini-2.5-pro"
     assert pro_p.call_count == 1
+
+
+def test_upstash_redis_rest_cache_operations_and_key_prefixing() -> None:
+    store: dict[str, str] = {}
+    commands_seen: list[list] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Authorization") == "Bearer upstash-secret-token"
+        cmd = json.loads(request.content.decode("utf-8"))
+        commands_seen.append(cmd)
+        op = cmd[0]
+        if op == "SET":
+            _, key, val, ex_flag, ttl = cmd
+            assert ex_flag == "EX" and int(ttl) > 0
+            store[key] = val
+            return httpx.Response(200, json={"result": "OK"})
+        if op == "GET":
+            return httpx.Response(200, json={"result": store.get(cmd[1])})
+        if op == "DEL":
+            deleted = sum(1 for k in cmd[1:] if store.pop(k, None) is not None)
+            return httpx.Response(200, json={"result": deleted})
+        if op == "SCAN":
+            prefix = str(cmd[3]).rstrip("*")
+            matched = [k for k in store if k.startswith(prefix)]
+            return httpx.Response(200, json={"result": ["0", matched]})
+        return httpx.Response(400, json={"error": f"unknown {op}"})
+
+    cache = TTLCache(
+        upstash_url="https://example-redis.upstash.io",
+        upstash_token="upstash-secret-token",
+        key_prefix="wanderlust:",
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert cache.backend_name == "upstash_redis"
+    cache.set("fx:usd_inr", {"rate": 85.0}, ttl_seconds=3600)
+    assert "wanderlust:fx:usd_inr" in store
+    assert cache.get("fx:usd_inr") == {"rate": 85.0}
+    assert cache.get("missing:key") is None
+
+    stats = cache.stats()
+    assert stats["backend"] == "upstash_redis"
+    assert stats["hits"] == 1
+    assert stats["misses"] == 1
+    assert stats["degraded"] is False
+    assert stats["redis_errors"] == 0
+
+    cache.delete("fx:usd_inr")
+    assert "wanderlust:fx:usd_inr" not in store
+
+    # Prefix-scoped clear must not delete keys belonging to other apps
+    store["otherapp:keep_me"] = '"safe"'
+    cache.set("trip_plan:abc", {"days": 3}, ttl_seconds=600)
+    cache.clear()
+    assert "wanderlust:trip_plan:abc" not in store
+    assert "otherapp:keep_me" in store
+
+
+def test_upstash_redis_fails_open_to_memory_and_backs_off_during_outage() -> None:
+    redis_calls = 0
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal redis_calls
+        redis_calls += 1
+        raise httpx.ConnectTimeout("upstash unreachable")
+
+    cache = TTLCache(
+        upstash_url="https://example-redis.upstash.io",
+        upstash_token="upstash-secret-token",
+        key_prefix="wanderlust:",
+        redis_backoff_s=60.0,
+        transport=httpx.MockTransport(failing_handler),
+    )
+
+    # First write triggers 1 failed Upstash call, stores in local mirror, and enters backoff
+    cache.set("explore:goa", {"destination": "Goa"}, ttl_seconds=600)
+    assert redis_calls == 1
+
+    # Subsequent read & write during backoff serve from local memory without hammering Upstash
+    assert cache.get("explore:goa") == {"destination": "Goa"}
+    cache.set("explore:kyoto", {"destination": "Kyoto"}, ttl_seconds=600)
+    assert cache.get("explore:kyoto") == {"destination": "Kyoto"}
+    assert redis_calls == 1
+
+    stats = cache.stats()
+    assert stats["backend"] == "upstash_redis"
+    assert stats["degraded"] is True
+    assert stats["redis_errors"] == 1
+    assert stats["hits"] == 2
+
+
+def test_health_endpoint_reports_active_cache_backend() -> None:
+    app = create_app()
+    fake_redis_cache = TTLCache(
+        upstash_url="https://example-redis.upstash.io",
+        upstash_token="upstash-secret-token",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"result": "OK"})),
+    )
+    app.dependency_overrides[get_cache] = lambda: fake_redis_cache
+
+    client = TestClient(app)
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["cache"]["backend"] == "upstash_redis"
+    assert body["cache"]["degraded"] is False

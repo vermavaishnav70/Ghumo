@@ -221,6 +221,51 @@
   background: var(--saffron);
 }
 
+.agentic-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.agentic-tabs-row .agentic-tabs-bar {
+  flex: 1;
+}
+
+.agentic-currency-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg-buff);
+  border: 1px solid var(--border-card);
+}
+
+.agentic-currency-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.agentic-currency-btn:hover {
+  color: var(--ink-primary);
+}
+
+.agentic-currency-btn.active {
+  background: #ffffff;
+  color: var(--ink-primary);
+  box-shadow: 0 2px 8px rgba(17, 17, 17, 0.08);
+}
+
 .agentic-tab-panel {
   display: flex;
   flex-direction: column;

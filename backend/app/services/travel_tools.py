@@ -9,7 +9,12 @@ from langchain_core.tools import tool
 from app.core.config import get_settings
 from app.services.cache import TTL_TAVILY, TTLCache, make_cache_key
 from app.services.duffel_client import DuffelClient
-from app.services.external_tools import discover_osm_places, get_fx_rate
+from app.services.external_tools import (
+    discover_osm_places,
+    get_fx_rate,
+    infer_destination_currency,
+    resolve_trip_currency,
+)
 from app.services.extractor import ExtractedWebFacts
 from app.services.guardrails import (
     QuarantinedSource,
@@ -673,7 +678,11 @@ def compute_cost_breakdown(
 
     estimated_total = flights_total + stays_total + transport_total + activities_total
     per_person_total = int(round(estimated_total / travelers))
-    budget_target = _conv(resolve_budget_target(request))
+    if request.budget_amount and request.budget_amount >= 50:
+        # User-supplied budget_amount is already denominated in request.currency.
+        budget_target = int(request.budget_amount)
+    else:
+        budget_target = _conv(resolve_budget_target(request))
     within_budget = estimated_total <= budget_target
 
     exclusions = [
@@ -690,10 +699,15 @@ def compute_cost_breakdown(
             else f"Estimated total ({display_currency} {estimated_total:,}) exceeds target ({display_currency} {budget_target:,}) by {display_currency} {estimated_total - budget_target:,}; consider switching to the Value Saver flight or Aparthotel stay."
         ),
     ]
-    if display_currency != "USD" and fx_fetched_at is not None:
-        pricing_notes.append(
-            f"Converted from USD at live Frankfurter FX rate 1 USD = {rate:.4f} {display_currency}."
-        )
+    if display_currency != "USD":
+        if fx_fetched_at is not None:
+            pricing_notes.append(
+                f"Converted from USD at live FX rate 1 USD = {rate:.2f} {display_currency}."
+            )
+        else:
+            pricing_notes.append(
+                f"Converted from USD using indicative fallback rate 1 USD = {rate:.2f} {display_currency} (live FX feed unavailable)."
+            )
 
     return CostBreakdown(
         currency=display_currency,
@@ -1175,6 +1189,12 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
             itinerary_type=spec.itinerary_type or "City Experiences",
             budget=spec.budget,
             budget_amount=spec.budget_amount,
+            currency=resolve_trip_currency(
+                origin=spec.origin,
+                destination=spec.destination,
+                user_currency=payload.user_currency,
+                prompt=text,
+            ),
             preferences=spec.preferences,
             natural_language_query=text,
         )

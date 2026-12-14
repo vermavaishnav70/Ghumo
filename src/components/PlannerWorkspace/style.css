@@ -693,6 +693,28 @@
   color: #111111;
 }
 
+.planner-followup-chip.selected {
+  background: #111111;
+  border-color: #111111;
+  color: #ffffff;
+}
+
+.planner-clarify-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px solid #efefef;
+}
+
+.planner-clarify-count {
+  font-size: 12px;
+  color: #848484;
+  font-weight: 500;
+}
+
 /* Chat View */
 .planner-chat-hero {
   padding: 44px 0 28px;

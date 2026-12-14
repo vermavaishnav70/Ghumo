@@ -1,5 +1,7 @@
 from datetime import date, datetime, timezone
+import ipaddress
 from typing import Literal
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -401,6 +403,7 @@ class TripIntakeRequest(BaseModel):
     prompt: str = Field(min_length=2, max_length=2000)
     current_spec: ExtractedTripSpec | None = None
     answers: dict[str, str | int] = Field(default_factory=dict)
+    user_currency: str | None = Field(default=None, max_length=10)
 
     @field_validator("prompt", mode="before")
     @classmethod
@@ -409,6 +412,14 @@ class TripIntakeRequest(BaseModel):
         if not normalized:
             raise ValueError("must not be empty")
         return normalized
+
+    @field_validator("user_currency", mode="before")
+    @classmethod
+    def normalize_user_currency(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        clean = str(value).strip().upper()
+        return clean[:10] if len(clean) >= 3 else None
 
 
 class TripIntakeData(BaseModel):
@@ -501,11 +512,35 @@ class ExplorePlaceCard(BaseModel):
     trust_level: TrustLevel = "ESTIMATED"
     provider_url: str | None = Field(default=None, max_length=400)
 
+    @field_validator("provider_url", mode="before")
+    @classmethod
+    def validate_provider_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("provider_url must be a valid http(s) URL")
+        host = parsed.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+            raise ValueError("provider_url must point to a public host")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise ValueError("provider_url must point to a public host")
+        except ValueError as err:
+            if "public host" in str(err):
+                raise
+        return cleaned
+
 
 class ExploreRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=2, max_length=600)
+    user_currency: str | None = Field(default=None, max_length=10)
 
     @field_validator("query", mode="before")
     @classmethod
@@ -514,6 +549,14 @@ class ExploreRequest(BaseModel):
         if not normalized:
             raise ValueError("must not be empty")
         return normalized
+
+    @field_validator("user_currency", mode="before")
+    @classmethod
+    def normalize_explore_user_currency(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        clean = str(value).strip().upper()
+        return clean[:10] if len(clean) >= 3 else None
 
 
 class ExploreSpreadData(BaseModel):

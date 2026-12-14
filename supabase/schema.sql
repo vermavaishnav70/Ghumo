@@ -4,7 +4,7 @@
 create extension if not exists pgcrypto;
 
 -- =========================
--- TABLES
+-- CORE TABLES
 -- =========================
 
 create table if not exists public.user_profiles (
@@ -26,6 +26,7 @@ create table if not exists public.itineraries (
   summary text,
   status text not null default 'saved' check (status in ('saved')),
   source_prompt jsonb not null,
+  client_request_id text,
   current_version integer not null default 1 check (current_version >= 1),
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
@@ -49,15 +50,59 @@ create table if not exists public.itinerary_messages (
 );
 
 -- =========================
--- ALTER TABLE (SAFE ORDER)
+-- PLANNER JOURNALS & SAVED PLACES
+-- =========================
+
+create table if not exists public.planner_journals (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  title text not null,
+  active_destination text,
+  spreads_json jsonb not null default '[]'::jsonb,
+  messages_json jsonb not null default '[]'::jsonb,
+  trip_request_json jsonb,
+  trip_data_json jsonb,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.saved_places (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  place_key text not null,
+  kind text not null default 'place' check (kind in ('place', 'stay')),
+  destination text,
+  place_json jsonb not null,
+  created_at timestamptz not null default timezone('utc', now()),
+  unique (user_id, place_key)
+);
+
+-- =========================
+-- HITL FEEDBACK LOGGING
+-- =========================
+
+create table if not exists public.trip_feedback (
+  id text primary key,
+  user_id uuid references auth.users (id) on delete set null,
+  request_id text,
+  thread_id text,
+  destination text not null,
+  rating text not null check (rating in ('up', 'down')),
+  reason_tags jsonb not null default '[]'::jsonb,
+  comment text,
+  overrode_flight boolean not null default false,
+  overrode_stay boolean not null default false,
+  overrode_transport boolean not null default false,
+  approved_booking boolean,
+  created_at timestamptz not null default timezone('utc', now())
+);
+
+-- =========================
+-- SAFE ALTERS & INDEXES
 -- =========================
 
 alter table public.itineraries
   add column if not exists client_request_id text;
-
--- =========================
--- INDEXES
--- =========================
 
 create index if not exists itineraries_user_id_updated_at_idx
   on public.itineraries (user_id, updated_at desc);
@@ -72,6 +117,15 @@ create index if not exists itinerary_versions_itinerary_id_version_number_idx
 create index if not exists itinerary_messages_itinerary_id_created_at_idx
   on public.itinerary_messages (itinerary_id, created_at asc);
 
+create index if not exists planner_journals_user_id_updated_at_idx
+  on public.planner_journals (user_id, updated_at desc);
+
+create index if not exists saved_places_user_id_created_at_idx
+  on public.saved_places (user_id, created_at desc);
+
+create index if not exists trip_feedback_created_at_idx
+  on public.trip_feedback (created_at desc);
+
 -- =========================
 -- RLS ENABLE
 -- =========================
@@ -80,6 +134,9 @@ alter table public.user_profiles enable row level security;
 alter table public.itineraries enable row level security;
 alter table public.itinerary_versions enable row level security;
 alter table public.itinerary_messages enable row level security;
+alter table public.planner_journals enable row level security;
+alter table public.saved_places enable row level security;
+alter table public.trip_feedback enable row level security;
 
 -- =========================
 -- POLICIES (IDEMPOTENT)
@@ -153,30 +210,19 @@ create policy "Users can manage messages of their own itineraries"
     )
   );
 
--- =========================
--- HITL FEEDBACK LOGGING
--- =========================
+drop policy if exists "Users can manage their own planner journals" on public.planner_journals;
+create policy "Users can manage their own planner journals"
+  on public.planner_journals
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
-create table if not exists public.trip_feedback (
-  id text primary key,
-  user_id uuid references auth.users (id) on delete set null,
-  request_id text,
-  thread_id text,
-  destination text not null,
-  rating text not null check (rating in ('up', 'down')),
-  reason_tags jsonb not null default '[]'::jsonb,
-  comment text,
-  overrode_flight boolean not null default false,
-  overrode_stay boolean not null default false,
-  overrode_transport boolean not null default false,
-  approved_booking boolean,
-  created_at timestamptz not null default timezone('utc', now())
-);
-
-create index if not exists trip_feedback_created_at_idx
-  on public.trip_feedback (created_at desc);
-
-alter table public.trip_feedback enable row level security;
+drop policy if exists "Users can manage their own saved places" on public.saved_places;
+create policy "Users can manage their own saved places"
+  on public.saved_places
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Anyone can insert trip feedback" on public.trip_feedback;
 create policy "Anyone can insert trip feedback"

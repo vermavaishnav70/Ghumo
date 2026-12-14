@@ -1,13 +1,13 @@
 .weather-panel {
   width: 100%;
-  background: var(--bg-ivory);
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius-md);
+  background: #ffffff;
+  border: 1px solid #efefef;
+  border-radius: 20px;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: var(--shadow-paper);
+  box-shadow: 0 6px 24px rgba(17, 17, 17, 0.04);
 }
 
 .weather-panel-title {
@@ -16,46 +16,46 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--terracotta-ink);
+  color: #8c8c8c;
 }
 
 .weather-panel-location {
   font-family: var(--font-display);
   font-size: 19px;
-  font-weight: 700;
-  color: var(--ink-primary);
+  font-weight: 600;
+  color: #111111;
 }
 
 .weather-day-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 10px;
 }
 
 .weather-day-card {
-  border-radius: var(--radius-sm);
-  background: #FFFDF9;
-  border: 1px solid var(--rule-soft);
+  border-radius: 14px;
+  background: #fafafa;
+  border: 1px solid #efefef;
   padding: 12px;
 }
 
 .weather-date {
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  color: #777777;
 }
 
 .weather-summary {
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-primary);
+  color: #111111;
   margin: 4px 0;
 }
 
 .weather-temp {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--pine-ink);
+  font-size: 12px;
+  font-weight: 600;
+  color: #16654a;
 }

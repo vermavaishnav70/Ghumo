@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AgenticBookingHub from "../AgenticBookingHub/index.jsx";
 import Card from "../Common/Card/index.jsx";
 import { ArrowRightIcon } from "../Common/Icons.jsx";
@@ -33,14 +33,25 @@ const ItineraryView = ({
   savingTrip,
   saveMessage,
   itineraryError,
+  isAuthenticated,
   isSignedIn,
 }) => {
   const [reshapeInput, setReshapeInput] = useState("");
+  const localCurrency = (activeTripData?.cost_breakdown?.currency || "USD").toUpperCase();
+  const fxRate = Number(activeTripData?.cost_breakdown?.fx_rate_from_usd || 1);
+  const [displayCurrency, setDisplayCurrency] = useState(localCurrency);
+
+  useEffect(() => {
+    setDisplayCurrency(localCurrency);
+  }, [localCurrency]);
 
   const handleReshapeSubmit = async (event) => {
     event.preventDefault();
     const trimmed = reshapeInput.trim();
     if (!trimmed || reshaping) return;
+    if (isAuthenticated) {
+      setReshapeInput("");
+    }
     const sent = await onReshapePlan(trimmed);
     if (sent) {
       setReshapeInput("");
@@ -183,10 +194,17 @@ const ItineraryView = ({
             onSubmitFeedback={onSubmitFeedback}
             updatingOptions={updatingOptions}
             approvingBooking={approvingBooking}
+            displayCurrency={displayCurrency}
+            onDisplayCurrencyChange={setDisplayCurrency}
           >
             <div className="cards-wrapper">
               {(activeTripData.itinerary || []).map((dayItem, index) => (
-                <Card itinerary={dayItem} key={dayItem.day || index} />
+                <Card
+                  itinerary={dayItem}
+                  key={dayItem.day || index}
+                  currency={displayCurrency}
+                  fxRate={displayCurrency === "USD" ? 1 : fxRate}
+                />
               ))}
             </div>
           </AgenticBookingHub>

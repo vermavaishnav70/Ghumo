@@ -1,12 +1,18 @@
 import ActivityCard from "../ActivityCard";
+import { convertUsdAmount, formatCurrencyAmount } from "../../../utils/currency.js";
 import "./style.css";
 
-const Card = ({ itinerary }) => {
+const Card = ({ itinerary, currency = "USD", fxRate = 1 }) => {
   const activities = itinerary?.activities || [];
-  const dayTotal = activities.reduce(
+  const dayTotalUsd = activities.reduce(
     (sum, item) => sum + (Number(item?.price) || 0),
     0
   );
+  const dayTotalDisplay = convertUsdAmount(dayTotalUsd, {
+    displayCurrency: currency,
+    localCurrency: currency,
+    fxRate,
+  });
 
   return (
     <article className="timeline-day-card">
@@ -18,7 +24,9 @@ const Card = ({ itinerary }) => {
           </span>
         </div>
         <div className="timeline-day-subtotal tabular">
-          Est. activities: <strong>${dayTotal.toLocaleString()}</strong> / person
+          Est. activities:{" "}
+          <strong>{formatCurrencyAmount(dayTotalDisplay, currency)}</strong> /
+          person
         </div>
       </div>
 
@@ -29,6 +37,8 @@ const Card = ({ itinerary }) => {
             activity={activity}
             activityNumber={index + 1}
             isLast={index === activities.length - 1}
+            currency={currency}
+            fxRate={fxRate}
           />
         ))}
       </div>

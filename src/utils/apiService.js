@@ -1,3 +1,5 @@
+import { detectBrowserCurrency } from "./currency.js";
+
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -30,6 +32,7 @@ export const analyzeTripIntake = async ({
   prompt,
   current_spec = null,
   answers = {},
+  user_currency = null,
   accessToken = null,
 }) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/intake`, {
@@ -42,6 +45,7 @@ export const analyzeTripIntake = async ({
       prompt,
       current_spec,
       answers,
+      user_currency: user_currency || detectBrowserCurrency(),
     }),
   });
 
@@ -62,7 +66,7 @@ export const planTrip = async ({
   itinerary_type,
   budget,
   budget_amount = null,
-  currency = "USD",
+  currency = null,
   preferences = [],
   natural_language_query = null,
   accessToken = null,
@@ -82,7 +86,7 @@ export const planTrip = async ({
       itinerary_type: itinerary_type || "City Experiences",
       budget,
       budget_amount: budget_amount ? Number(budget_amount) : null,
-      currency: currency || "USD",
+      currency: currency || detectBrowserCurrency(),
       preferences: Array.isArray(preferences) ? preferences : [],
       natural_language_query: natural_language_query || null,
     }),
@@ -112,7 +116,7 @@ export const planTripStream = async (
     budget_amount: tripParams.budget_amount
       ? Number(tripParams.budget_amount)
       : null,
-    currency: tripParams.currency || "USD",
+    currency: tripParams.currency || detectBrowserCurrency(),
     preferences: Array.isArray(tripParams.preferences)
       ? tripParams.preferences
       : [],
@@ -316,14 +320,21 @@ export const fetchAmbientWeather = async ({
   }
 };
 
-export const exploreDestination = async ({ query, accessToken = null }) => {
+export const exploreDestination = async ({
+  query,
+  user_currency = null,
+  accessToken = null,
+}) => {
   const response = await fetch(`${API_BASE_URL}/api/trips/explore`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...getAuthHeaders(accessToken),
     },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({
+      query,
+      user_currency: user_currency || detectBrowserCurrency(),
+    }),
   });
 
   if (!response.ok) {
@@ -535,6 +546,125 @@ export const getSavedItineraryVersion = async ({
     throw new Error(await normalizeApiError(response));
   }
 
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const listPlannerJournals = async (accessToken) => {
+  const response = await fetch(`${API_BASE_URL}/api/planner/journals`, {
+    headers: {
+      ...getAuthHeaders(accessToken),
+    },
+  });
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data || [];
+};
+
+export const getPlannerJournal = async (accessToken, journalId) => {
+  const response = await fetch(
+    `${API_BASE_URL}/api/planner/journals/${journalId}`,
+    {
+      headers: {
+        ...getAuthHeaders(accessToken),
+      },
+    }
+  );
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const upsertPlannerJournal = async ({
+  accessToken,
+  journal_id = null,
+  title,
+  active_destination = null,
+  spreads = [],
+  messages = [],
+  trip_request = null,
+  trip_data = null,
+}) => {
+  const response = await fetch(`${API_BASE_URL}/api/planner/journals`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      journal_id,
+      title,
+      active_destination,
+      spreads,
+      messages,
+      trip_request,
+      trip_data,
+    }),
+  });
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const listSavedPlaces = async (accessToken) => {
+  const response = await fetch(`${API_BASE_URL}/api/planner/saved-places`, {
+    headers: {
+      ...getAuthHeaders(accessToken),
+    },
+  });
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data || [];
+};
+
+export const upsertSavedPlace = async ({
+  accessToken,
+  place_key,
+  kind = "place",
+  destination = null,
+  place,
+}) => {
+  const response = await fetch(`${API_BASE_URL}/api/planner/saved-places`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      place_key,
+      kind,
+      destination,
+      place,
+    }),
+  });
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
+  const payload = await response.json();
+  return payload.data;
+};
+
+export const deleteSavedPlace = async ({ accessToken, place_key }) => {
+  const response = await fetch(
+    `${API_BASE_URL}/api/planner/saved-places/${encodeURIComponent(place_key)}`,
+    {
+      method: "DELETE",
+      headers: {
+        ...getAuthHeaders(accessToken),
+      },
+    }
+  );
+  if (!response.ok) {
+    throw await createApiError(response);
+  }
   const payload = await response.json();
   return payload.data;
 };

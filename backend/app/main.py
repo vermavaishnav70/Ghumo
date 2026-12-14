@@ -1,11 +1,17 @@
-from fastapi import FastAPI, HTTPException, Request
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes.itineraries import router as itineraries_router
-from app.api.routes.trips import router as trips_router
+from app.domains.booking.routes import router as booking_router
+from app.domains.chat.routes import router as chat_router
+from app.domains.explore.routes import router as explore_router
+from app.domains.itineraries.routes import router as itineraries_router
+from app.domains.journals.routes import router as journals_router
 from app.core.logging import configure_logging, get_logger, log_event
-from app.dependencies import get_settings
+from app.dependencies import get_cache, get_settings
+from app.services.cache import TTLCache
 
 
 def create_app() -> FastAPI:
@@ -31,7 +37,10 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    application.include_router(trips_router)
+    application.include_router(explore_router)
+    application.include_router(chat_router)
+    application.include_router(booking_router)
+    application.include_router(journals_router)
     application.include_router(itineraries_router)
 
     @application.exception_handler(HTTPException)
@@ -61,8 +70,11 @@ def create_app() -> FastAPI:
         raise error
 
     @application.get("/health", tags=["health"])
-    async def healthcheck() -> dict[str, str]:
-        return {"status": "ok"}
+    async def healthcheck(cache: TTLCache = Depends(get_cache)) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "cache": cache.stats(),
+        }
 
     return application
 

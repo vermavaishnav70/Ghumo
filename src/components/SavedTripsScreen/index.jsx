@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import BrandHeader from "../Common/BrandHeader/index.jsx";
 import AuthPrompt from "../AuthPrompt/index.jsx";
+import BrandHeader from "../Common/BrandHeader/index.jsx";
+import { ArrowRightIcon } from "../Common/Icons.jsx";
 import SavedTripsSkeleton from "./SavedTripsSkeleton.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import {
@@ -14,12 +15,14 @@ import "./style.css";
 
 const PENDING_SAVE_KEY = "pendingItinerarySave";
 const PENDING_SAVE_LOCK_KEY = "pendingItinerarySaveInFlight";
+const CARD_SWATCHES = ["#F7E7E4", "#E8EFF6", "#EAEFE7", "#F6EFE2"];
+
 const createClientRequestId = () =>
   globalThis.crypto?.randomUUID?.() ??
   `save-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 const SavedTripsScreen = () => {
-  const { accessToken, loading: authLoading, signOut, user } = useAuth();
+  const { accessToken, loading: authLoading, user } = useAuth();
   const navigate = useNavigate();
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -133,64 +136,122 @@ const SavedTripsScreen = () => {
   return (
     <div className="saved-trips-screen">
       <BrandHeader />
-      {!user ? (
-        <AuthPrompt
-          title="Sign in to see your saved trips"
-          description="We’ll keep your itineraries tied to your account so you can revisit and keep editing them."
-        />
-      ) : (
-        <>
-          <div className="saved-trips-toolbar">
-            <div>
-              <div className="saved-trips-label">Signed in as</div>
-              <div className="saved-trips-email">{user.email}</div>
-            </div>
-            <button className="saved-trips-ghost" onClick={() => signOut()} type="button">
-              Sign out
-            </button>
+
+      <main className="saved-main">
+        {!user ? (
+          <div className="saved-auth-card">
+            <AuthPrompt
+              title="Sign in to view saved itineraries"
+              description="Your saved routes, version history, and chat edits stay linked to your account across devices."
+            />
           </div>
-          <div className="saved-trips-heading">
-            <div className="saved-trips-title">Saved itineraries</div>
-            <div className="saved-trips-subtitle">
-              Open any trip to continue editing it in chat.
-            </div>
-          </div>
-          {error ? <div className="saved-trips-error">{error}</div> : null}
-          {!loading && !authLoading && !autoSaving && !error && trips.length === 0 ? (
-            <div className="saved-trips-empty">
-              No saved trips yet. Save one from the itinerary screen.
-            </div>
-          ) : null}
-          <div className="saved-trips-list">
-            {trips.map((trip) => (
-              <div className="saved-trip-card-shell" key={trip.id}>
-                <Link className="saved-trip-card" to={`/saved-trips/${trip.id}`}>
-                  <div className="saved-trip-card-top">
-                    <div>
-                      <div className="saved-trip-card-title">{trip.title}</div>
-                      <div className="saved-trip-card-summary">
-                        {trip.summary || `${trip.destination} getaway`}
-                      </div>
-                    </div>
-                    <div className="saved-trip-card-version">v{trip.current_version}</div>
-                  </div>
-                  <div className="saved-trip-card-meta">
-                    {trip.destination} · {trip.number_of_days} days · {trip.budget}
-                  </div>
-                </Link>
-                <button
-                  className="saved-trip-card-delete"
-                  disabled={deletingTripId === trip.id}
-                  onClick={(event) => handleDelete(event, trip.id)}
-                  type="button"
-                >
-                  {deletingTripId === trip.id ? "Deleting..." : "Delete"}
-                </button>
+        ) : (
+          <>
+            <div className="saved-hero-row">
+              <div>
+                <p className="saved-account-eyebrow">
+                  <span className="saved-coral-dot" aria-hidden="true" />
+                  <span>{user.email || "Signed in"}</span>
+                </p>
+                <h1 className="saved-title">Saved itineraries</h1>
+                <p className="saved-subtitle">
+                  Reopen any trip to continue refining stops, compare updated
+                  bookings, or restore an earlier version.
+                </p>
               </div>
-            ))}
-          </div>
-        </>
-      )}
+              <Link to="/" className="saved-new-btn">
+                <span>New Trip</span>
+                <ArrowRightIcon size={15} />
+              </Link>
+            </div>
+
+            {error ? <div className="saved-error-banner">{error}</div> : null}
+
+            {!loading &&
+            !authLoading &&
+            !autoSaving &&
+            !error &&
+            trips.length === 0 ? (
+              <div className="saved-empty-state">
+                <h2>No saved trips yet</h2>
+                <p>
+                  Explore a destination or ask Ghumo in Chat, then save your
+                  itinerary to keep every version here.
+                </p>
+                <div className="saved-empty-actions">
+                  <Link to="/" className="saved-dark-pill">
+                    <span>Browse Explore</span>
+                    <ArrowRightIcon size={14} />
+                  </Link>
+                  <Link to="/chat" className="saved-subtle-pill">
+                    Start a Chat
+                  </Link>
+                </div>
+              </div>
+            ) : null}
+
+            {trips.length > 0 ? (
+              <div className="saved-grid">
+                {trips.map((trip, index) => (
+                  <article className="saved-card" key={trip.id}>
+                    <Link
+                      className="saved-card-body"
+                      to={`/saved-trips/${trip.id}`}
+                    >
+                      <div className="saved-card-head">
+                        <span
+                          className="saved-card-swatch"
+                          style={{
+                            background:
+                              CARD_SWATCHES[index % CARD_SWATCHES.length],
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span className="saved-version-pill">
+                          v{trip.current_version}
+                        </span>
+                      </div>
+
+                      <h2 className="saved-card-title">{trip.title}</h2>
+                      <p className="saved-card-summary">
+                        {trip.summary || `${trip.destination} getaway`}
+                      </p>
+
+                      <div className="saved-card-pills">
+                        <span className="saved-meta-pill">
+                          {trip.destination}
+                        </span>
+                        <span className="saved-meta-pill tabular">
+                          {trip.number_of_days} days
+                        </span>
+                        <span className="saved-meta-pill">{trip.budget}</span>
+                      </div>
+                    </Link>
+
+                    <div className="saved-card-footer">
+                      <Link
+                        to={`/saved-trips/${trip.id}`}
+                        className="saved-open-link"
+                      >
+                        <span>Open folio</span>
+                        <ArrowRightIcon size={13} />
+                      </Link>
+                      <button
+                        className="saved-delete-btn"
+                        disabled={deletingTripId === trip.id}
+                        onClick={(event) => handleDelete(event, trip.id)}
+                        type="button"
+                      >
+                        {deletingTripId === trip.id ? "Deleting…" : "Delete"}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+          </>
+        )}
+      </main>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertIcon,
   CheckIcon,
@@ -11,6 +11,11 @@ import {
   StarIcon,
   TrainIcon,
 } from "../Common/Icons.jsx";
+import {
+  convertCostFieldAmount,
+  convertUsdAmount,
+  formatCurrencyAmount,
+} from "../../utils/currency.js";
 import "./style.css";
 
 const WORKSPACE_TABS = [
@@ -35,6 +40,8 @@ const AgenticBookingHub = ({
   onSubmitFeedback,
   updatingOptions = false,
   approvingBooking = false,
+  displayCurrency: controlledCurrency = null,
+  onDisplayCurrencyChange = null,
   children,
 }) => {
   const [bookingFilter, setBookingFilter] = useState("all");
@@ -80,10 +87,42 @@ const AgenticBookingHub = ({
     bookingState?.status === "test_order_confirmed" && bookingState?.booking_reference
   );
 
-  const formatMoney = (amount, currencyCode) => {
-    const code = currencyCode || costBreakdown?.currency || "USD";
-    const num = Number(amount || 0).toLocaleString();
-    return code === "USD" ? `$${num}` : `${code} ${num}`;
+  const localCurrency = (costBreakdown?.currency || "USD").toUpperCase();
+  const fxRate = Number(costBreakdown?.fx_rate_from_usd || 1);
+  const canToggleCurrency = localCurrency !== "USD" && fxRate > 0;
+  const [internalCurrency, setInternalCurrency] = useState(localCurrency);
+
+  useEffect(() => {
+    setInternalCurrency(localCurrency);
+  }, [localCurrency]);
+
+  const activeCurrency = canToggleCurrency
+    ? controlledCurrency || internalCurrency
+    : "USD";
+
+  const handleSetCurrency = (nextCode) => {
+    setInternalCurrency(nextCode);
+    if (onDisplayCurrencyChange) {
+      onDisplayCurrencyChange(nextCode);
+    }
+  };
+
+  const formatCostField = (localVal) => {
+    const converted = convertCostFieldAmount(localVal, {
+      displayCurrency: activeCurrency,
+      localCurrency,
+      fxRate,
+    });
+    return formatCurrencyAmount(converted, activeCurrency);
+  };
+
+  const formatUsdOption = (usdVal) => {
+    const converted = convertUsdAmount(usdVal, {
+      displayCurrency: activeCurrency,
+      localCurrency,
+      fxRate,
+    });
+    return formatCurrencyAmount(converted, activeCurrency);
   };
 
   const formatTrustBadge = (option, verifiedLabel, estimatedLabel) => {
@@ -178,10 +217,10 @@ const AgenticBookingHub = ({
             <div className="dispatch-ledger-cell">
               <span className="dispatch-cell-key">Estimated Total</span>
               <span className="dispatch-cell-val tabular">
-                {formatMoney(costBreakdown.estimated_total, costBreakdown.currency)}
+                {formatCostField(costBreakdown.estimated_total)}
                 <small>
                   {" "}
-                  ({formatMoney(costBreakdown.per_person_total, costBreakdown.currency)}/pax)
+                  ({formatCostField(costBreakdown.per_person_total)}/pax)
                 </small>
               </span>
             </div>
@@ -192,7 +231,7 @@ const AgenticBookingHub = ({
                   costBreakdown.within_budget ? "pine" : "terracotta"
                 } tabular`}
               >
-                {formatMoney(costBreakdown.budget_target, costBreakdown.currency)} ·{" "}
+                {formatCostField(costBreakdown.budget_target)} ·{" "}
                 {costBreakdown.within_budget ? "Within Budget" : "Over Target"}
               </span>
             </div>
@@ -249,35 +288,65 @@ const AgenticBookingHub = ({
         ) : null}
       </div>
 
-      {/* 3 Streamlined Workspace Tabs */}
-      <div className="agentic-tabs-bar" role="tablist" aria-label="Trip workspace views">
-        {WORKSPACE_TABS.map((tab) => {
-          const bookingsCount =
-            tab.id === "bookings"
-              ? flights.length + stays.length + transportOptions.length
-              : 0;
-          return (
+      {/* 3 Streamlined Workspace Tabs + Currency Toggle */}
+      <div className="agentic-tabs-row">
+        <div className="agentic-tabs-bar" role="tablist" aria-label="Trip workspace views">
+          {WORKSPACE_TABS.map((tab) => {
+            const bookingsCount =
+              tab.id === "bookings"
+                ? flights.length + stays.length + transportOptions.length
+                : 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
+                className={`agentic-tab-btn ${activeTab === tab.id ? "active" : ""}`}
+                onClick={() => onTabChange(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {bookingsCount > 0 ? (
+                  <span className="agentic-tab-count tabular">{bookingsCount}</span>
+                ) : null}
+                {tab.id === "review" ? (
+                  <span
+                    className={`agentic-tab-dot ${isApproved ? "pine" : "saffron"}`}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        {canToggleCurrency ? (
+          <div
+            className="agentic-currency-toggle"
+            role="group"
+            aria-label="Display currency"
+            title={`FX rate: 1 USD = ${fxRate.toFixed(2)} ${localCurrency}`}
+          >
             <button
-              key={tab.id}
               type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              className={`agentic-tab-btn ${activeTab === tab.id ? "active" : ""}`}
-              onClick={() => onTabChange(tab.id)}
+              className={`agentic-currency-btn ${
+                activeCurrency === localCurrency ? "active" : ""
+              }`}
+              onClick={() => handleSetCurrency(localCurrency)}
             >
-              <span>{tab.label}</span>
-              {bookingsCount > 0 ? (
-                <span className="agentic-tab-count tabular">{bookingsCount}</span>
-              ) : null}
-              {tab.id === "review" ? (
-                <span
-                  className={`agentic-tab-dot ${isApproved ? "pine" : "saffron"}`}
-                  aria-hidden="true"
-                />
-              ) : null}
+              {localCurrency}
             </button>
-          );
-        })}
+            <button
+              type="button"
+              className={`agentic-currency-btn ${
+                activeCurrency === "USD" ? "active" : ""
+              }`}
+              onClick={() => handleSetCurrency("USD")}
+            >
+              USD ($)
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Tab 1: Timeline */}
@@ -353,10 +422,10 @@ const AgenticBookingHub = ({
 
                         <div className="agentic-option-price-box">
                           <div className="agentic-option-total tabular">
-                            ${flight.total_price.toLocaleString()}
+                            {formatUsdOption(flight.total_price)}
                           </div>
                           <div className="agentic-option-unit tabular">
-                            ${flight.price_per_person.toLocaleString()} / person
+                            {formatUsdOption(flight.price_per_person)} / person
                           </div>
                         </div>
                       </div>
@@ -507,10 +576,10 @@ const AgenticBookingHub = ({
 
                         <div className="agentic-option-price-box">
                           <div className="agentic-option-total tabular">
-                            ${stay.total_price.toLocaleString()}
+                            {formatUsdOption(stay.total_price)}
                           </div>
                           <div className="agentic-option-unit tabular">
-                            ${stay.price_per_night.toLocaleString()}/night ·{" "}
+                            {formatUsdOption(stay.price_per_night)}/night ·{" "}
                             {stay.nights} nights
                           </div>
                         </div>
@@ -634,7 +703,7 @@ const AgenticBookingHub = ({
 
                         <div className="agentic-option-price-box">
                           <div className="agentic-option-total tabular">
-                            ${trans.estimated_cost.toLocaleString()}
+                            {formatUsdOption(trans.estimated_cost)}
                           </div>
                           <div className="agentic-option-unit">Total trip transit</div>
                         </div>
@@ -717,37 +786,37 @@ const AgenticBookingHub = ({
                 <div className="agentic-cost-row">
                   <span>Selected Flight ({costBreakdown.travelers} traveler(s))</span>
                   <strong className="tabular">
-                    ${costBreakdown.flights_total.toLocaleString()}
+                    {formatCostField(costBreakdown.flights_total)}
                   </strong>
                 </div>
                 <div className="agentic-cost-row">
                   <span>Selected Accommodation</span>
                   <strong className="tabular">
-                    ${costBreakdown.stays_total.toLocaleString()}
+                    {formatCostField(costBreakdown.stays_total)}
                   </strong>
                 </div>
                 <div className="agentic-cost-row">
                   <span>Local Transit & Transfers</span>
                   <strong className="tabular">
-                    ${costBreakdown.transport_total.toLocaleString()}
+                    {formatCostField(costBreakdown.transport_total)}
                   </strong>
                 </div>
                 <div className="agentic-cost-row">
                   <span>Itinerary Activities ({costBreakdown.travelers} traveler(s))</span>
                   <strong className="tabular">
-                    ${costBreakdown.activities_total.toLocaleString()}
+                    {formatCostField(costBreakdown.activities_total)}
                   </strong>
                 </div>
                 <div className="agentic-cost-row total">
                   <div>
-                    <div>Total Estimated Trip Cost (USD)</div>
+                    <div>Total Estimated Trip Cost ({activeCurrency})</div>
                     <small className="tabular">
-                      ${costBreakdown.per_person_total.toLocaleString()} per traveler ·
-                      Target budget: ${costBreakdown.budget_target.toLocaleString()}
+                      {formatCostField(costBreakdown.per_person_total)} per traveler ·
+                      Target budget: {formatCostField(costBreakdown.budget_target)}
                     </small>
                   </div>
                   <div className="agentic-cost-grand tabular">
-                    ${costBreakdown.estimated_total.toLocaleString()}
+                    {formatCostField(costBreakdown.estimated_total)}
                   </div>
                 </div>
               </div>
@@ -914,7 +983,9 @@ const AgenticBookingHub = ({
                           {link.category}
                         </span>
                         <strong className="agentic-booking-link-amt tabular">
-                          ${link.amount.toLocaleString()} {link.currency}
+                          {(link.currency || "USD").toUpperCase() === "USD"
+                            ? formatUsdOption(link.amount)
+                            : formatCurrencyAmount(link.amount, link.currency)}
                         </strong>
                       </div>
                       <div className="agentic-booking-link-title">
