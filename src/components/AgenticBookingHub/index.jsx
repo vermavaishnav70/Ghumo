@@ -9,7 +9,6 @@ import {
   PinIcon,
   PlaneIcon,
   StarIcon,
-  TrainIcon,
 } from "../Common/Icons.jsx";
 import {
   convertCostFieldAmount,
@@ -28,7 +27,6 @@ const BOOKING_FILTERS = [
   { id: "all", label: "All Options" },
   { id: "flights", label: "Flights" },
   { id: "stays", label: "Stays & Hotels" },
-  { id: "transit", label: "Local Transit" },
 ];
 
 const AgenticBookingHub = ({
@@ -54,7 +52,6 @@ const AgenticBookingHub = ({
 
   const flights = data?.flights || [];
   const stays = data?.stays || [];
-  const transportOptions = data?.transport_options || [];
   const costBreakdown = data?.cost_breakdown;
   const validationReport = data?.validation_report;
   const bookingState = data?.booking_state;
@@ -77,10 +74,6 @@ const AgenticBookingHub = ({
     bookingState?.selected_stay_id ||
     stays.find((s) => s.recommended)?.id ||
     stays[0]?.id;
-  const selectedTransportId =
-    bookingState?.selected_transport_id ||
-    transportOptions.find((t) => t.recommended)?.id ||
-    transportOptions[0]?.id;
 
   const isApproved = Boolean(bookingState?.approved_by_user);
   const isTestOrderConfirmed = Boolean(
@@ -176,7 +169,6 @@ const AgenticBookingHub = ({
 
   const showFlights = bookingFilter === "all" || bookingFilter === "flights";
   const showStays = bookingFilter === "all" || bookingFilter === "stays";
-  const showTransit = bookingFilter === "all" || bookingFilter === "transit";
 
   return (
     <div className="agentic-hub">
@@ -294,7 +286,7 @@ const AgenticBookingHub = ({
           {WORKSPACE_TABS.map((tab) => {
             const bookingsCount =
               tab.id === "bookings"
-                ? flights.length + stays.length + transportOptions.length
+                ? flights.length + stays.length
                 : 0;
             return (
               <button
@@ -354,7 +346,7 @@ const AgenticBookingHub = ({
         <div className="agentic-tab-panel" key="tab-timeline">{children}</div>
       ) : null}
 
-      {/* Tab 2: Unified Bookings (Flights + Stays + Local Transit) */}
+      {/* Tab 2: Unified Bookings (Flights + Stays) */}
       {activeTab === "bookings" ? (
         <div className="agentic-tab-panel" key="tab-bookings">
           <div className="bookings-filter-row">
@@ -655,113 +647,6 @@ const AgenticBookingHub = ({
               </div>
             </section>
           ) : null}
-
-          {showTransit ? (
-            <section className="agentic-section-block">
-              <div className="agentic-section-head">
-                <div className="agentic-section-title-row">
-                  <TrainIcon size={18} />
-                  <h2 className="agentic-section-title">Local Transit & Transfers</h2>
-                </div>
-                <p className="agentic-section-sub">
-                  Compare airport express passes, metro cards, and private transfers matched to your daily stops.
-                </p>
-              </div>
-
-              <div className="agentic-options-list">
-                {transportOptions.map((trans) => {
-                  const isSelected = trans.id === selectedTransportId;
-                  const transBadge = formatTrustBadge(
-                    trans,
-                    "Tariff Verified",
-                    "Mobility Estimate"
-                  );
-                  return (
-                    <div
-                      key={trans.id}
-                      className={`agentic-option-card ${isSelected ? "selected" : ""}`}
-                    >
-                      <div className="agentic-option-top">
-                        <div className="agentic-option-badges">
-                          <span className="agentic-fit-pill tabular">
-                            {trans.fit_score}% Fit
-                          </span>
-                          <span className={`agentic-verify-pill ${transBadge.cls}`}>
-                            {transBadge.icon === "check" ? (
-                              <CheckIcon size={12} />
-                            ) : transBadge.icon === "link" ? (
-                              <ExternalLinkIcon size={12} />
-                            ) : (
-                              <AlertIcon size={12} />
-                            )}
-                            <span>{transBadge.text}</span>
-                          </span>
-                          {isSelected ? (
-                            <span className="agentic-selected-pill">Selected</span>
-                          ) : null}
-                        </div>
-
-                        <div className="agentic-option-price-box">
-                          <div className="agentic-option-total tabular">
-                            {formatUsdOption(trans.estimated_cost)}
-                          </div>
-                          <div className="agentic-option-unit">Total trip transit</div>
-                        </div>
-                      </div>
-
-                      <div className="agentic-option-title">{trans.mode}</div>
-                      <p className="agentic-option-reason">{trans.route_summary}</p>
-
-                      <div className="agentic-option-meta-list">
-                        <div>
-                          <strong>Provider:</strong> {trans.provider}
-                        </div>
-                        <div>
-                          <strong>Typical Transit Time:</strong> {trans.duration}
-                        </div>
-                        <div>
-                          <strong>Terms:</strong> {trans.cancellation_terms}
-                        </div>
-                      </div>
-
-                      <div className="agentic-option-actions">
-                        <button
-                          type="button"
-                          className={`agentic-select-btn ${
-                            isSelected ? "active" : ""
-                          }`}
-                          disabled={updatingOptions || isSelected}
-                          onClick={() =>
-                            onSelectOptions({ selected_transport_id: trans.id })
-                          }
-                        >
-                          {isSelected ? (
-                            <>
-                              <CheckIcon size={14} />
-                              <span>Included in Plan</span>
-                            </>
-                          ) : updatingOptions ? (
-                            "Updating..."
-                          ) : (
-                            "Select Transit Option"
-                          )}
-                        </button>
-                        <a
-                          href={trans.booking_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="agentic-ext-link"
-                        >
-                          <span>Route Details</span>
-                          <ExternalLinkIcon size={13} />
-                        </a>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
         </div>
       ) : null}
 
@@ -793,12 +678,6 @@ const AgenticBookingHub = ({
                   <span>Selected Accommodation</span>
                   <strong className="tabular">
                     {formatCostField(costBreakdown.stays_total)}
-                  </strong>
-                </div>
-                <div className="agentic-cost-row">
-                  <span>Local Transit & Transfers</span>
-                  <strong className="tabular">
-                    {formatCostField(costBreakdown.transport_total)}
                   </strong>
                 </div>
                 <div className="agentic-cost-row">
@@ -924,7 +803,7 @@ const AgenticBookingHub = ({
                     onApproveBooking({
                       approved: true,
                       approval_notes: approvalNotes,
-                      idempotency_key: `idem-${selectedFlightId || "f"}-${selectedStayId || "s"}-${selectedTransportId || "t"}`,
+                      idempotency_key: `idem-${selectedFlightId || "f"}-${selectedStayId || "s"}`,
                       thread_id: bookingState?.thread_id || null,
                     })
                   }
