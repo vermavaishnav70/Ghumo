@@ -71,3 +71,35 @@ def test_build_trip_edit_prompt_includes_current_itinerary_and_message() -> None
     assert "Current itinerary JSON:" in prompt
     assert "Make day 1 more indoor" in prompt
     assert "Weather context:" in prompt
+    assert "USD" in prompt
+
+
+def test_build_trip_prompt_enforces_usd_prices_for_non_usd_currency() -> None:
+    request = TripPlanRequest(
+        destination="Goa",
+        number_of_days=3,
+        itinerary_type="Relaxed",
+        budget="Medium",
+        currency="INR",
+    )
+
+    prompt = build_trip_prompt(request)
+
+    assert "Preferred currency: INR" not in prompt
+    assert "prices in USD" in prompt.lower() or "in usd" in prompt.lower()
+
+
+def test_build_trip_prompt_clarifies_usd_output_when_budget_amount_is_non_usd() -> None:
+    request = TripPlanRequest(
+        destination="Goa",
+        number_of_days=3,
+        itinerary_type="Relaxed",
+        budget="Medium",
+        currency="INR",
+        budget_amount=50000,
+    )
+
+    prompt = build_trip_prompt(request)
+
+    assert "Target budget (INR): 50000" in prompt
+    assert "output all JSON activity prices in USD" in prompt

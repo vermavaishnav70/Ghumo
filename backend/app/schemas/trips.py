@@ -264,7 +264,12 @@ class ProviderActivity(BaseModel):
     time: str
     name: str
     location: str
-    price: int | float | str
+    price: int | float | str = Field(
+        description=(
+            "Estimated per-person activity price in USD (integer, 0 when free or unknown). "
+            "Never use local currency."
+        )
+    )
     duration: str
     description: str
 

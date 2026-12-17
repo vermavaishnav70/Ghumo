@@ -46,9 +46,10 @@ def build_trip_prompt(request: TripPlanRequest, weather_summary: str = "") -> st
     if request.travelers and request.travelers > 1:
         sections.append(f"Travelers: {request.travelers}\n")
     if request.budget_amount:
-        sections.append(f"Target budget ({request.currency}): {request.budget_amount}\n")
-    elif request.currency and request.currency != "USD":
-        sections.append(f"Preferred currency: {request.currency}\n")
+        sections.append(
+            f"Target budget ({request.currency}): {request.budget_amount} "
+            "(for budget calibration only; output all JSON activity prices in USD)\n"
+        )
     if request.preferences:
         sections.append(f"Preferences: {', '.join(sorted(request.preferences))}\n")
     if weather_summary:

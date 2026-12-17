@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { getSupabaseClient, isSupabaseConfigured } from "../utils/supabaseClient.js";
 
@@ -35,7 +35,15 @@ export const AuthProvider = ({ children }) => {
         data: { subscription },
       } = supabase.auth.onAuthStateChange((_, nextSession) => {
         if (isActive) {
-          setSession(nextSession);
+          setSession((prev) => {
+            if (
+              prev?.access_token === nextSession?.access_token &&
+              prev?.user?.id === nextSession?.user?.id
+            ) {
+              return prev;
+            }
+            return nextSession;
+          });
           setLoading(false);
         }
       });
@@ -50,6 +58,55 @@ export const AuthProvider = ({ children }) => {
     };
   }, []);
 
+  const signInWithOtp = useCallback(async (email, redirectTo = null) => {
+    const supabase = await getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase auth is not configured.");
+    }
+
+    const targetUrl =
+      redirectTo || `${window.location.origin}${window.location.pathname}`;
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: {
+        emailRedirectTo: targetUrl,
+      },
+    });
+    if (error) {
+      throw error;
+    }
+  }, []);
+
+  const signInWithGoogle = useCallback(async (redirectTo = null) => {
+    const supabase = await getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase auth is not configured.");
+    }
+
+    const targetUrl =
+      redirectTo || `${window.location.origin}${window.location.pathname}`;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: targetUrl,
+      },
+    });
+    if (error) {
+      throw error;
+    }
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const supabase = await getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      throw error;
+    }
+  }, []);
+
   const value = useMemo(
     () => ({
       isConfigured: isSupabaseConfigured,
@@ -57,54 +114,11 @@ export const AuthProvider = ({ children }) => {
       session,
       user: session?.user || null,
       accessToken: session?.access_token || null,
-      async signInWithOtp(email, redirectTo = null) {
-        const supabase = await getSupabaseClient();
-        if (!supabase) {
-          throw new Error("Supabase auth is not configured.");
-        }
-
-        const targetUrl =
-          redirectTo || `${window.location.origin}${window.location.pathname}`;
-        const { error } = await supabase.auth.signInWithOtp({
-          email,
-          options: {
-            emailRedirectTo: targetUrl,
-          },
-        });
-        if (error) {
-          throw error;
-        }
-      },
-      async signInWithGoogle(redirectTo = null) {
-        const supabase = await getSupabaseClient();
-        if (!supabase) {
-          throw new Error("Supabase auth is not configured.");
-        }
-
-        const targetUrl =
-          redirectTo || `${window.location.origin}${window.location.pathname}`;
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: "google",
-          options: {
-            redirectTo: targetUrl,
-          },
-        });
-        if (error) {
-          throw error;
-        }
-      },
-      async signOut() {
-        const supabase = await getSupabaseClient();
-        if (!supabase) {
-          return;
-        }
-        const { error } = await supabase.auth.signOut();
-        if (error) {
-          throw error;
-        }
-      },
+      signInWithOtp,
+      signInWithGoogle,
+      signOut,
     }),
-    [loading, session]
+    [loading, session, signInWithGoogle, signInWithOtp, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

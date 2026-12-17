@@ -4,6 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.core.config import get_settings
+from app.prompts.registry import get_prompt
 from app.schemas.trips import (
     PlannedTripResult,
     TripBookingApprovalRequest,
@@ -83,6 +84,7 @@ class TripPlanningOrchestrator:
                 "currency": clean_request.currency,
                 "prefs": sorted(p.lower() for p in (clean_request.preferences or [])),
                 "nl": (clean_request.natural_language_query or "").lower(),
+                "prompt_version": get_prompt("planner").version_ref,
             },
         )
 

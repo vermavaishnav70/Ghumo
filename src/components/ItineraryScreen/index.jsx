@@ -4,7 +4,7 @@ import Card from "../Common/Card/index.jsx";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import ErrorScreen from "../ErrorScreen/index.jsx";
 import NotFoundScreen from "../NotFoundScreen/index.jsx";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ChatPanel from "../ChatPanel/index.jsx";
 import WeatherPreview from "../WeatherPreview/index.jsx";
 import AuthPrompt from "../AuthPrompt/index.jsx";
@@ -73,6 +73,9 @@ const ItineraryScreen = () => {
   const navigate = useNavigate();
   const { itineraryId } = useParams();
   const { accessToken, isConfigured, signOut, user } = useAuth();
+  const userId = user?.id || null;
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
   const { inputValues, tripRequest: stateTripRequest } = location.state || {};
   const isSavedMode = Boolean(itineraryId);
   const [activePanel, setActivePanel] = useState(PANEL_WEATHER);
@@ -171,7 +174,7 @@ const ItineraryScreen = () => {
       try {
         const response = await planTripStream(currentTripRequest, {
           onCheckpoint: (evt) => setLiveStep(evt.label || evt.node || ""),
-          accessToken,
+          accessToken: accessTokenRef.current,
         });
         setData(response);
         setInitialSelections({
@@ -195,7 +198,8 @@ const ItineraryScreen = () => {
         return;
       }
 
-      if (!accessToken) {
+      const token = accessTokenRef.current;
+      if (!token) {
         setLoading(false);
         return;
       }
@@ -206,7 +210,7 @@ const ItineraryScreen = () => {
       setSessionExpired(false);
 
       try {
-        const response = await getSavedItinerary(accessToken, itineraryId);
+        const response = await getSavedItinerary(token, itineraryId);
         setSavedTrip(response);
         setData(response.current_itinerary);
         setMessages(response.messages || []);
@@ -239,13 +243,13 @@ const ItineraryScreen = () => {
 
     fetchDraftData();
   }, [
-    accessToken,
     cacheKey,
     isSavedMode,
     itineraryId,
     loadWeather,
     signOut,
     tripRequestJson,
+    userId,
   ]);
 
   useEffect(() => {

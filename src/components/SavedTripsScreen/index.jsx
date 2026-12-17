@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import AuthPrompt from "../AuthPrompt/index.jsx";
@@ -23,6 +23,9 @@ const createClientRequestId = () =>
 
 const SavedTripsScreen = () => {
   const { accessToken, loading: authLoading, user } = useAuth();
+  const userId = user?.id || null;
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
   const navigate = useNavigate();
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -80,7 +83,8 @@ const SavedTripsScreen = () => {
 
   useEffect(() => {
     const fetchTrips = async () => {
-      if (!accessToken) {
+      const token = accessTokenRef.current;
+      if (!userId || !token) {
         setTrips([]);
         return;
       }
@@ -92,7 +96,7 @@ const SavedTripsScreen = () => {
       setLoading(true);
       setError("");
       try {
-        const response = await listSavedItineraries(accessToken);
+        const response = await listSavedItineraries(token);
         setTrips(response || []);
       } catch (requestError) {
         setError(requestError.message);
@@ -102,7 +106,7 @@ const SavedTripsScreen = () => {
     };
 
     fetchTrips();
-  }, [accessToken]);
+  }, [userId]);
 
   const handleDelete = async (event, itineraryId) => {
     event.preventDefault();

@@ -14,7 +14,7 @@ system: |
      - Medium budget: balance signature landmarks, curated food halls, scenic viewpoints, and one highlight experience per day (typical activity fees $10-$45).
      - High budget: include fine dining tastings, private guided entries, signature cultural performances, and scenic lounges while still leaving breathing room in the schedule.
   3. Weather Adaptation: When a weather context indicates rain, thunderstorms, or extreme heat, substitute outdoor walking tours or exposed viewpoints with indoor museums, covered markets, aquariums, galleries, or cozy neighborhood cafes without disrupting the overall trip flow.
-  4. Schema Compliance: Output a single JSON object containing an "itinerary" array. Each day must contain 4 to 5 distinct activities with exact integer prices (use 0 when free or unknown), realistic duration strings (e.g., "1.5 hours", "2 hours"), specific local place names, and concise practical descriptions.
+  4. Schema Compliance: Output a single JSON object containing an "itinerary" array. Each day must contain 4 to 5 distinct activities with exact integer prices in USD (US Dollars) per person — NEVER in local currency such as INR, EUR, GBP, or JPY (use 0 when free or unknown; the application converts USD to the traveler's display currency automatically), realistic duration strings (e.g., "1.5 hours", "2 hours"), specific local place names, and concise practical descriptions.
   5. Calibration Example (formatting reference only — never copy locations unless they match the destination):
      {"itinerary":[{"day":"Day 1","activities":[{"time":"09:00 AM","name":"Historic Quarter Morning Walk","location":"Old Town Square","price":0,"duration":"2 hours","description":"Explore historic plazas and architecture before peak midday crowds."},{"time":"12:00 PM","name":"Covered Market Lunch","location":"Central Market Hall","price":18,"duration":"1.5 hours","description":"Sample regional specialties from vetted local stalls under one roof."},{"time":"02:00 PM","name":"City Heritage Museum","location":"Museum District","price":15,"duration":"2 hours","description":"Browse curated cultural exhibits with indoor climate comfort."},{"time":"06:30 PM","name":"Waterfront Promenade Sunset","location":"Harbor Pier","price":0,"duration":"1.5 hours","description":"Enjoy golden-hour skyline views and waterfront dining options."}]}]}
 
@@ -30,6 +30,6 @@ rules: |
   - Use a top-level object with an "itinerary" array.
   - Include 4 to 5 activities for each day.
   - Prefer day labels like "Day 1", "Day 2", and so on.
-  - Prices must be integers and use 0 when free or unknown.
+  - Prices must be integers in USD (US Dollars) per person—never local currency—and use 0 when free or unknown.
   - Make activity timing realistic for local neighborhood transit.
   - Keep descriptions concise, accurate, and practical.

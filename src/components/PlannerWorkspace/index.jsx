@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -247,25 +247,30 @@ const PlannerWorkspace = () => {
   }, []);
 
   // Load saved Supabase trips, journals, and hearted places when signed in
+  const userId = user?.id || null;
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+
   useEffect(() => {
-    if (!accessToken) {
+    const token = accessTokenRef.current;
+    if (!userId || !token) {
       setRemoteTrips([]);
       setRemoteJournals([]);
       return;
     }
-    listSavedItineraries(accessToken)
+    listSavedItineraries(token)
       .then((list) => {
         if (Array.isArray(list)) setRemoteTrips(list.slice(0, 8));
       })
       .catch(() => {});
 
-    listPlannerJournals(accessToken)
+    listPlannerJournals(token)
       .then((list) => {
         if (Array.isArray(list)) setRemoteJournals(list.slice(0, 10));
       })
       .catch(() => {});
 
-    listSavedPlaces(accessToken)
+    listSavedPlaces(token)
       .then((list) => {
         if (!Array.isArray(list) || !list.length) return;
         const remotePlaces = list
@@ -283,7 +288,7 @@ const PlannerWorkspace = () => {
         });
       })
       .catch(() => {});
-  }, [accessToken]);
+  }, [userId]);
 
   const syncRemoteJournal = useCallback(
     async ({
