@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import re
+from typing import Literal
 from urllib.parse import quote_plus
 
 import httpx
@@ -1031,6 +1032,39 @@ def build_booking_state(
     )
 
 
+def parse_budget_answer(raw_budget: object) -> tuple[Literal["Low", "Medium", "High"] | None, int | None]:
+    """Parse flexible budget answers like 'Medium (₹56,000)', 'Low (₹10,000)', or 'High'."""
+    if raw_budget is None:
+        return None, None
+    text = str(raw_budget).strip()
+    if not text:
+        return None, None
+    low = text.lower()
+
+    tier: Literal["Low", "Medium", "High"] | None = None
+    if any(tok in low for tok in ("low", "backpack", "budget", "econ", "cheap")):
+        tier = "Low"
+    elif any(tok in low for tok in ("med", "balanc", "mid", "moderat")):
+        tier = "Medium"
+    elif any(tok in low for tok in ("high", "lux", "comfort", "prem")):
+        tier = "High"
+
+    amount: int | None = None
+    num_match = re.search(r"(\d[\d,]*)", text)
+    if num_match:
+        try:
+            parsed = int(num_match.group(1).replace(",", ""))
+            if parsed >= 50:
+                amount = min(parsed, 500000)
+        except ValueError:
+            amount = None
+
+    if tier is None and amount is not None:
+        tier = "Medium"
+
+    return tier, amount
+
+
 def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
     text = payload.prompt.strip()
     lower = text.lower()
@@ -1052,8 +1086,12 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
             spec.travelers = max(1, min(int(answers["travelers"]), 20))
         except (TypeError, ValueError):
             pass
-    if answers.get("budget") and str(answers["budget"]) in ("Low", "Medium", "High"):
-        spec.budget = str(answers["budget"])  # type: ignore[assignment]
+    if answers.get("budget") is not None:
+        parsed_tier, parsed_amount = parse_budget_answer(answers["budget"])
+        if parsed_tier:
+            spec.budget = parsed_tier
+        if parsed_amount is not None:
+            spec.budget_amount = parsed_amount
     if answers.get("itinerary_type"):
         spec.itinerary_type = str(answers["itinerary_type"]).strip()
     if answers.get("trip_start"):

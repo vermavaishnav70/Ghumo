@@ -233,8 +233,18 @@ const ChatView = ({
     }));
   };
 
-  const handleConfirmSelections = async (msgIdx, questions) => {
-    const selected = draftAnswers[msgIdx] || {};
+  const handleConfirmSelections = async (msgIdx, questions = []) => {
+    const selected = { ...(draftAnswers[msgIdx] || {}) };
+    for (const q of questions) {
+      if (isBudgetClarification(q) && !selected[q.field]) {
+        selected[q.field] = mapSliderToOption(
+          budgetAmount,
+          localBudgetValue,
+          sliderCfg.currency,
+          q.options
+        );
+      }
+    }
     if (Object.keys(selected).length === 0 || sending) return;
     await onAnswerClarification(selected, questions);
   };
@@ -411,10 +421,15 @@ const ChatView = ({
             const fxRate = Number(
               planSnapshot?.cost_breakdown?.fx_rate_from_usd || 1
             );
-            const selectableCount = (msg.questions || []).filter(
+            const selectableQuestions = (msg.questions || []).filter(
               (q) => q.options?.length > 0 || isBudgetClarification(q)
+            );
+            const selectableCount = selectableQuestions.length;
+            const selectedCount = selectableQuestions.filter(
+              (q) =>
+                Boolean((draftAnswers[idx] || {})[q.field]) ||
+                isBudgetClarification(q)
             ).length;
-            const selectedCount = Object.keys(draftAnswers[idx] || {}).length;
             const guardAlerts = (
               planSnapshot?.guardrail_report?.events || []
             ).filter(

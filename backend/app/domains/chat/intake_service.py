@@ -16,7 +16,7 @@ from app.schemas.trips import (
 )
 from app.services.external_tools import resolve_trip_currency
 from app.services.providers.router import ModelRouter
-from app.services.travel_tools import parse_trip_intake
+from app.services.travel_tools import parse_budget_answer, parse_trip_intake
 
 logger = get_logger("wanderlust.chat.intake")
 
@@ -215,8 +215,12 @@ async def analyze_trip_intake_with_llm(
         parsed_trav = _extract_int(answers["travelers"])
         if parsed_trav:
             merged.travelers = max(1, min(parsed_trav, 20))
-    if answers.get("budget") in ("Low", "Medium", "High"):
-        merged.budget = str(answers["budget"])  # type: ignore[assignment]
+    if answers.get("budget") is not None:
+        parsed_tier, parsed_amount = parse_budget_answer(answers["budget"])
+        if parsed_tier:
+            merged.budget = parsed_tier
+        if parsed_amount is not None:
+            merged.budget_amount = parsed_amount
 
     missing: list[str] = []
     if not merged.destination:

@@ -5,6 +5,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import {
   detectBrowserCurrency,
   getBudgetSliderConfig,
+  sliderValueToUsd,
   usdToSliderValue,
 } from "../../utils/currency.js";
 import {
@@ -143,9 +144,13 @@ const PlannerWorkspace = () => {
       ""
   );
   const [dates, setDates] = useState(initialSession.dates || "");
-  const [budgetAmount, setBudgetAmount] = useState(
-    Number(initialSession.budgetAmount) || DEFAULT_BUDGET_USD
-  );
+  const [budgetAmount, setBudgetAmount] = useState(() => {
+    const parsed = Number(initialSession.budgetAmount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return DEFAULT_BUDGET_USD;
+    }
+    return Math.max(100, Math.min(12000, parsed));
+  });
   const [budgetCurrency, setBudgetCurrency] = useState(() =>
     String(
       initialSession.budgetCurrency ||
@@ -1047,6 +1052,24 @@ const PlannerWorkspace = () => {
       typeof answersOrField === "object" && answersOrField !== null
         ? answersOrField
         : { [answersOrField]: maybeValue };
+    const rawBudgetAnswer = batch.budget ?? batch.budget_amount ?? null;
+    if (typeof rawBudgetAnswer === "string") {
+      const numMatch = rawBudgetAnswer.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+      if (numMatch) {
+        const parsedLocal = Number(numMatch[1]);
+        if (Number.isFinite(parsedLocal) && parsedLocal > 0) {
+          const sliderCfg = getBudgetSliderConfig(budgetCurrency, {
+            liveCurrency: activeTripData?.cost_breakdown?.currency || null,
+            liveFxRate: activeTripData?.cost_breakdown?.fx_rate_from_usd || null,
+          });
+          const clampedLocal = Math.max(
+            sliderCfg.min,
+            Math.min(sliderCfg.max, parsedLocal)
+          );
+          setBudgetAmount(sliderValueToUsd(clampedLocal, sliderCfg));
+        }
+      }
+    }
     const nextAnswers = { ...intakeAnswers, ...batch };
     setIntakeAnswers(nextAnswers);
     setChatError("");

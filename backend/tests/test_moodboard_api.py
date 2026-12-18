@@ -673,3 +673,37 @@ def test_explore_non_travel_query_returns_general_answer_not_fake_destination():
     assert ok_data["response_mode"] == "spread"
     assert ok_data["destination"] == "Kyoto"
     assert all("kyoto" in (p.get("subject") or "").lower() for p in ok_data["places"])
+
+
+def test_chat_intake_parses_formatted_budget_slider_answer():
+    client = _make_authed_client(providers=[])
+    res = client.post(
+        "/api/trips/intake",
+        json={
+            "prompt": "Plan 4 days from Mumbai to Kyoto for 2 travelers",
+            "answers": {"budget": "Medium (₹56,000)"},
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["success"] is True
+    data = body["data"]
+    assert data["ready_to_plan"] is True
+    assert data["extracted_spec"]["budget"] == "Medium"
+    assert data["extracted_spec"]["budget_amount"] == 56000
+    assert data["trip_request"]["budget"] == "Medium"
+    assert data["trip_request"]["budget_amount"] == 56000
+
+    # Also verify Low tier with formatted currency
+    res_low = client.post(
+        "/api/trips/intake",
+        json={
+            "prompt": "Plan 3 days from Pune to Goa solo",
+            "answers": {"budget": "Low (₹10,000)"},
+        },
+    )
+    assert res_low.status_code == 200
+    low_data = res_low.json()["data"]
+    assert low_data["ready_to_plan"] is True
+    assert low_data["extracted_spec"]["budget"] == "Low"
+    assert low_data["extracted_spec"]["budget_amount"] == 10000

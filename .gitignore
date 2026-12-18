@@ -33,7 +33,8 @@ backend/**/__pycache__/
 .pytest_cache/
 .coverage
 coverage/
-
+.agents
+.freebuff
 # Tooling and IDE
 .gemini/
 .impeccable/
