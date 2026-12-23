@@ -1521,12 +1521,14 @@ class TripAgentWorkflow:
             max_tool_calls=settings.max_tool_calls_per_trip,
         )
 
-        flights = current.flights or await discover_flights(
-            payload.trip_request,
-            budget=budget,
-            duffel_client=self._duffel_client,
-            cache=self._cache,
-        )
+        flights = current.flights
+        if not flights and not current.transport_options and payload.trip_request.transport_mode not in {"train", "bus", "car"}:
+            flights = await discover_flights(
+                payload.trip_request,
+                budget=budget,
+                duffel_client=self._duffel_client,
+                cache=self._cache,
+            )
         stays = current.stays or await discover_stays(
             payload.trip_request, budget=budget, cache=self._cache
         )
@@ -1638,32 +1640,43 @@ class TripAgentWorkflow:
             resumed_via_graph = False
             if thread_id and sanitized_payload.approved:
                 config = {"configurable": {"thread_id": thread_id}}
-                snapshot = await self._compiled_graph.aget_state(config)
-                if snapshot and snapshot.next and "booking_gate" in snapshot.next:
-                    resumed = await self._compiled_graph.ainvoke(
-                        Command(
-                            resume={
-                                "approved": True,
-                                "approval_notes": sanitized_payload.approval_notes,
-                                "idempotency_key": idem_key,
-                                "selected_flight_id": flight_id,
-                                "selected_stay_id": stay_id,
-                                "selected_transport_id": transport_id,
-                                "flights": [f.model_dump(mode="json") for f in flights],
-                                "stays": [s.model_dump(mode="json") for s in stays],
-                                "transport_options": [
-                                    t.model_dump(mode="json") for t in transport_options
-                                ],
-                                "cost_breakdown": cost_breakdown.model_dump(mode="json"),
-                                "validation_report": validation_report.model_dump(mode="json"),
-                            }
-                        ),
-                        config=config,
+                try:
+                    snapshot = await self._compiled_graph.aget_state(config)
+                    if snapshot and snapshot.next and "booking_gate" in snapshot.next:
+                        resumed = await self._compiled_graph.ainvoke(
+                            Command(
+                                resume={
+                                    "approved": True,
+                                    "approval_notes": sanitized_payload.approval_notes,
+                                    "idempotency_key": idem_key,
+                                    "selected_flight_id": flight_id,
+                                    "selected_stay_id": stay_id,
+                                    "selected_transport_id": transport_id,
+                                    "flights": [f.model_dump(mode="json") for f in flights],
+                                    "stays": [s.model_dump(mode="json") for s in stays],
+                                    "transport_options": [
+                                        t.model_dump(mode="json") for t in transport_options
+                                    ],
+                                    "cost_breakdown": cost_breakdown.model_dump(mode="json"),
+                                    "validation_report": validation_report.model_dump(mode="json"),
+                                }
+                            ),
+                            config=config,
+                        )
+                        booking_state = resumed["booking_state"]
+                        checkpoints = resumed.get("checkpoints") or current.checkpoints
+                        guard_events.extend(resumed.get("guardrail_events") or [])
+                        resumed_via_graph = True
+                except GuardrailViolationError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log_event(
+                        logger,
+                        "warning",
+                        "booking_graph_resume_failed",
+                        thread_id=thread_id,
+                        detail=str(exc)[:240],
                     )
-                    booking_state = resumed["booking_state"]
-                    checkpoints = resumed.get("checkpoints") or current.checkpoints
-                    guard_events.extend(resumed.get("guardrail_events") or [])
-                    resumed_via_graph = True
 
             if not resumed_via_graph:
                 provider_order_id = None
@@ -1680,15 +1693,32 @@ class TripAgentWorkflow:
                     ):
                         budget.assert_tool_allowed("booking", "duffel_test_order", approved_by_user=True)
                         budget.consume_tool_call("duffel_test_order")
-                        order_res = await self._duffel_client.create_test_order(
-                            offer_id=selected_flight.provider_offer_id,
-                            amount=selected_flight.total_price,
-                            currency=selected_flight.currency,
-                            travelers=request.travelers,
-                        )
-                        provider_order_id = order_res["provider_order_id"]
-                        booking_reference = order_res["booking_reference"]
-                        is_test_order = True
+                        try:
+                            order_res = await self._duffel_client.create_test_order(
+                                offer_id=selected_flight.provider_offer_id,
+                                amount=selected_flight.total_price,
+                                currency=selected_flight.currency,
+                                travelers=request.travelers,
+                            )
+                            provider_order_id = order_res["provider_order_id"]
+                            booking_reference = order_res["booking_reference"]
+                            is_test_order = True
+                        except Exception as exc:  # noqa: BLE001
+                            log_event(
+                                logger,
+                                "warning",
+                                "duffel_test_order_fallback",
+                                offer_id=selected_flight.provider_offer_id,
+                                detail=str(exc)[:240],
+                            )
+                            guard_events.append(
+                                GuardrailEvent(
+                                    layer="action",
+                                    code="duffel_test_order_fallback",
+                                    severity="warning",
+                                    message="Duffel sandbox test order could not be created; unlocked guided provider handoff links instead.",
+                                )
+                            )
 
                 booking_state = build_booking_state(
                     request=request,

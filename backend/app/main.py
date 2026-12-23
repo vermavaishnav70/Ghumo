@@ -69,6 +69,30 @@ def create_app() -> FastAPI:
             )
         raise error
 
+    @application.exception_handler(Exception)
+    async def unhandled_exception_handler(
+        request: Request,
+        error: Exception,
+    ) -> JSONResponse:
+        log_event(
+            logger,
+            "error",
+            "unhandled_exception",
+            path=request.url.path,
+            method=request.method,
+            error_type=type(error).__name__,
+            detail=str(error)[:300],
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "data": None,
+                "error": "Internal server error. Please try again.",
+                "meta": None,
+            },
+        )
+
     @application.get("/health", tags=["health"])
     async def healthcheck(cache: TTLCache = Depends(get_cache)) -> dict[str, Any]:
         return {
