@@ -510,7 +510,7 @@ class TripFeedbackResponseEnvelope(BaseModel):
 
 
 class ExplorePlaceCard(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     id: str = Field(min_length=1, max_length=100)
     kind: Literal["place", "stay"] = "place"

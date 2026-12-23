@@ -86,12 +86,17 @@ class PlannerJournalListResponseEnvelope(BaseModel):
 
 
 class SavedPlaceUpsertRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     place_key: str = Field(min_length=1, max_length=120)
     kind: Literal["place", "stay"] = "place"
     destination: str | None = Field(default=None, max_length=120)
     place: ExplorePlaceCard
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def normalize_kind(cls, value: str | None) -> str:
+        return "stay" if str(value or "").strip().lower() == "stay" else "place"
 
 
 class SavedPlaceItem(BaseModel):
