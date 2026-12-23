@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext.jsx";
 import {
   detectBrowserCurrency,
+  formatCurrencyAmount,
   getBudgetSliderConfig,
   sliderValueToUsd,
   usdToSliderValue,
@@ -94,6 +95,236 @@ const normalizeBoardItem = (raw, fallbackDest = "") => {
     stickers: Array.isArray(raw.stickers) ? raw.stickers : [],
     addedAt: raw.addedAt || Date.now(),
   };
+};
+
+const mapActivityTimeToSlot = (rawTime) => {
+  const text = String(rawTime || "").trim().toLowerCase();
+  if (!text) return "Afternoon";
+  if (text.includes("morning") || text.includes("breakfast") || text.includes("sunrise")) {
+    return "Morning";
+  }
+  if (text.includes("afternoon") || text.includes("lunch") || text.includes("midday")) {
+    return "Afternoon";
+  }
+  if (text.includes("evening") || text.includes("sunset") || text.includes("dinner")) {
+    return "Evening";
+  }
+  if (text.includes("night") || text.includes("late")) {
+    return "Night";
+  }
+  const match = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+  if (match) {
+    let hour = Number(match[1]);
+    const meridiem = match[3];
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+    if (hour < 12) return "Morning";
+    if (hour < 17) return "Afternoon";
+    if (hour < 21) return "Evening";
+    return "Night";
+  }
+  return "Afternoon";
+};
+
+const normalizeDayLabel = (rawDay, dayIndex) => {
+  const match = String(rawDay || "").match(/day\s*(\d+)/i);
+  if (match) return `Day ${match[1]}`;
+  return `Day ${dayIndex + 1}`;
+};
+
+const getTripPlanSignature = (tripData, destination = "") => {
+  if (!tripData || !Array.isArray(tripData.itinerary) || !tripData.itinerary.length) {
+    return "";
+  }
+  const firstAct = tripData.itinerary[0]?.activities?.[0]?.name || "";
+  const stayCount = Array.isArray(tripData.stays) ? tripData.stays.length : 0;
+  return `${destination}|${tripData.itinerary.length}|${stayCount}|${firstAct}`;
+};
+
+const buildBoardItemsFromTripData = (tripData, destination = "") => {
+  if (!tripData) return [];
+  const dest = String(destination || "").trim();
+  const currency = String(
+    tripData?.cost_breakdown?.currency || "USD"
+  ).toUpperCase();
+  const selectedStayId = tripData?.booking_state?.selected_stay_id || null;
+  const generated = [];
+  const seenKeys = new Set();
+
+  // 1. Add recommended / selected stay + top runner-up into "Planned hotels" (day: null, kind: "stay")
+  const rawStays = Array.isArray(tripData.stays) ? tripData.stays : [];
+  const orderedStays = [...rawStays].sort((a, b) => {
+    const aSel = a?.id && a.id === selectedStayId ? 2 : a?.recommended ? 1 : 0;
+    const bSel = b?.id && b.id === selectedStayId ? 2 : b?.recommended ? 1 : 0;
+    return bSel - aSel;
+  });
+
+  for (const stay of orderedStays.slice(0, 2)) {
+    if (!stay?.name) continue;
+    const normKey = `stay:${stay.name.trim().toLowerCase()}`;
+    if (seenKeys.has(normKey)) continue;
+    seenKeys.add(normKey);
+
+    const stayCurrency = String(stay.currency || currency).toUpperCase();
+    const priceLabel =
+      Number(stay.price_per_night) > 0
+        ? `${formatCurrencyAmount(stay.price_per_night, stayCurrency)}/nt`
+        : "";
+    const stayId =
+      stay.id && String(stay.id).startsWith("stay-")
+        ? stay.id
+        : `stay-${stay.id || stay.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+    const item = normalizeBoardItem(
+      {
+        id: stayId,
+        kind: "stay",
+        name: stay.name,
+        title: stay.name,
+        subject: `${stay.name} ${dest} hotel`.trim(),
+        neighborhood: stay.neighborhood || dest,
+        place: dest || stay.neighborhood || "",
+        day: null,
+        time: null,
+        note: stay.fit_reason || stay.property_type || "",
+        price: priceLabel,
+        estimated_price: priceLabel,
+        recommended: Boolean(
+          stay.recommended || (selectedStayId && stay.id === selectedStayId)
+        ),
+        trust_level: stay.trust_level || "ESTIMATED",
+        provider_url: stay.booking_url || stay.source_url || null,
+        source: "trip_plan",
+      },
+      dest
+    );
+    if (item) generated.push(item);
+  }
+
+  // 2. Add each day's activities into Day 1, Day 2, ... columns
+  const days = Array.isArray(tripData.itinerary) ? tripData.itinerary : [];
+  days.forEach((dayPlan, dayIdx) => {
+    const dayLabel = normalizeDayLabel(dayPlan?.day, dayIdx);
+    const activities = Array.isArray(dayPlan?.activities)
+      ? dayPlan.activities
+      : [];
+    activities.forEach((act, actIdx) => {
+      if (!act?.name) return;
+      const normKey = `place:${act.name.trim().toLowerCase()}`;
+      if (seenKeys.has(normKey)) return;
+      seenKeys.add(normKey);
+
+      const priceLabel =
+        Number(act.price) > 0
+          ? formatCurrencyAmount(act.price, currency)
+          : "";
+      const slug = act.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const item = normalizeBoardItem(
+        {
+          id: `plan-d${dayIdx + 1}-${actIdx + 1}-${slug || actIdx}`,
+          kind: "place",
+          name: act.name,
+          title: act.name,
+          subject: `${act.name} ${act.location || dest}`.trim(),
+          neighborhood: act.location || dest,
+          place: dest || act.location || "",
+          day: dayLabel,
+          time: mapActivityTimeToSlot(act.time),
+          note: act.description || "",
+          price: priceLabel,
+          estimated_price: priceLabel,
+          source: "trip_plan",
+        },
+        dest
+      );
+      if (item) generated.push(item);
+    });
+  });
+
+  return generated;
+};
+
+const mergeTripPlanIntoBoard = (
+  prevItems = [],
+  tripData,
+  destination = "",
+  { replaceScheduled = false } = {}
+) => {
+  const planItems = buildBoardItemsFromTripData(tripData, destination);
+  if (!planItems.length) return prevItems;
+
+  const safePrev = Array.isArray(prevItems) ? prevItems : [];
+
+  if (replaceScheduled) {
+    // Keep manually hearted items (preserving photos/notes), replace previous auto-seeded trip_plan items
+    const keptManual = safePrev.filter((item) => item?.source !== "trip_plan");
+    const planByName = new Map(
+      planItems.map((p) => [
+        String(p.name || p.title || "").trim().toLowerCase(),
+        p,
+      ])
+    );
+
+    const merged = [];
+    const seenNames = new Set();
+
+    // If a manually hearted item is also in the new plan, preserve its photo/id while adopting the scheduled day/time
+    for (const item of keptManual) {
+      const key = String(item.name || item.title || "").trim().toLowerCase();
+      const match = planByName.get(key);
+      if (match) {
+        merged.push({
+          ...match,
+          ...item,
+          day: match.day ?? item.day ?? null,
+          time: match.time ?? item.time ?? null,
+          recommended: match.recommended || item.recommended,
+        });
+        seenNames.add(key);
+      } else {
+        merged.push(item);
+        if (key) seenNames.add(key);
+      }
+    }
+
+    for (const planItem of planItems) {
+      const key = String(planItem.name || planItem.title || "")
+        .trim()
+        .toLowerCase();
+      if (!seenNames.has(key)) {
+        merged.push(planItem);
+        seenNames.add(key);
+      }
+    }
+
+    return merged;
+  }
+
+  // Non-destructive seed (used when hydrating a session/journal that has a plan but no scheduled day cards yet)
+  const hasScheduled = safePrev.some((item) => Boolean(item?.day));
+  if (hasScheduled) return safePrev;
+
+  const seenIds = new Set(safePrev.map((item) => item.id));
+  const seenNames = new Set(
+    safePrev.map((item) =>
+      String(item.name || item.title || "").trim().toLowerCase()
+    )
+  );
+  const merged = [...safePrev];
+  for (const planItem of planItems) {
+    const key = String(planItem.name || planItem.title || "")
+      .trim()
+      .toLowerCase();
+    if (!seenIds.has(planItem.id) && !seenNames.has(key)) {
+      merged.push(planItem);
+      seenIds.add(planItem.id);
+      seenNames.add(key);
+    }
+  }
+  return merged;
 };
 
 const loadSessionState = () => {
@@ -228,6 +459,26 @@ const PlannerWorkspace = () => {
         .slice(0, 8),
     [spreads]
   );
+
+  // Track latest boardItems & which trip plan signature was already synced into boardItems
+  const boardItemsRef = useRef(boardItems);
+  boardItemsRef.current = boardItems;
+  const lastSyncedTripSigRef = useRef("");
+
+  // Hydrate Itinerary Board automatically if an active trip plan exists without scheduled day cards yet
+  useEffect(() => {
+    if (!activeTripData) return;
+    const dest =
+      activeTripRequest?.destination || activeDestination || "";
+    const sig = getTripPlanSignature(activeTripData, dest);
+    if (!sig || lastSyncedTripSigRef.current === sig) return;
+    lastSyncedTripSigRef.current = sig;
+    setBoardItems((prev) =>
+      mergeTripPlanIntoBoard(prev, activeTripData, dest, {
+        replaceScheduled: false,
+      })
+    );
+  }, [activeDestination, activeTripData, activeTripRequest?.destination]);
 
   // Track how many user chat turns have already been carried into Explore
   const lastExploredChatCountRef = useRef(
@@ -490,8 +741,9 @@ const PlannerWorkspace = () => {
   );
 
   const snapshotCurrentJournal = useCallback(
-    (req, tripData) => {
+    (req, tripData, overrideBoardItems = null) => {
       if (!req?.destination || !tripData) return;
+      const itemsToSave = overrideBoardItems || boardItemsRef.current;
       const title = `${req.destination} · ${req.number_of_days || 3} Days`;
       const entry = {
         id: `journal-${Date.now()}`,
@@ -499,7 +751,7 @@ const PlannerWorkspace = () => {
         updatedAt: new Date().toLocaleDateString(),
         tripRequest: req,
         tripData,
-        boardItems,
+        boardItems: itemsToSave,
         activeDestination: req.destination,
         dates,
       };
@@ -518,9 +770,10 @@ const PlannerWorkspace = () => {
         nextDestination: req.destination,
         nextTripRequest: req,
         nextTripData: tripData,
+        nextBoardItems: itemsToSave,
       });
     },
-    [boardItems, dates, syncRemoteJournal]
+    [dates, syncRemoteJournal]
   );
 
   // Unified Heart toggle across Explore, Chat, PlaceDetailSheet, Itinerary, Bookings
@@ -555,13 +808,33 @@ const PlannerWorkspace = () => {
         const itemToAdd = { ...normalized, day: null };
         nextItems = [...boardItems, itemToAdd];
         if (accessToken) {
+          const safeKind = itemToAdd.kind === "stay" ? "stay" : "place";
+          const placePayload = {
+            id: itemToAdd.id,
+            kind: safeKind,
+            title: String(itemToAdd.title || itemToAdd.name || "Saved place").slice(0, 140),
+            subtitle: String(itemToAdd.subtitle || "").slice(0, 180),
+            neighborhood: String(itemToAdd.neighborhood || "").slice(0, 120),
+            best_hour: String(itemToAdd.best_hour || itemToAdd.time || "").slice(0, 100),
+            note: String(itemToAdd.note || "").slice(0, 420),
+            accent: String(itemToAdd.accent || "#F4E7E4").slice(0, 32),
+            estimated_price: itemToAdd.estimated_price || itemToAdd.price || null,
+            trust_level:
+              itemToAdd.trust_level === "VERIFIED" || itemToAdd.trust_level === "HANDOFF"
+                ? itemToAdd.trust_level
+                : "ESTIMATED",
+            provider_url: itemToAdd.provider_url || null,
+            subject: itemToAdd.subject || null,
+            highlight: itemToAdd.highlight || null,
+            photo_url: itemToAdd.photo_url || itemToAdd.photoUrl || null,
+          };
           upsertSavedPlace({
             accessToken,
             place_key: itemToAdd.id,
-            kind: itemToAdd.kind || "place",
+            kind: safeKind,
             destination:
               fallbackDest || itemToAdd.neighborhood || itemToAdd.place || null,
-            place: itemToAdd,
+            place: placePayload,
           }).catch(() => {});
         }
       }
@@ -872,9 +1145,18 @@ const PlannerWorkspace = () => {
       });
       setActiveTripRequest(tripReq);
       setActiveTripData(planned);
+      const planDest = tripReq?.destination || activeDestination || "";
       if (tripReq?.destination) {
         setActiveDestination(tripReq.destination);
       }
+      const nextBoardItems = mergeTripPlanIntoBoard(
+        boardItemsRef.current,
+        planned,
+        planDest,
+        { replaceScheduled: true }
+      );
+      lastSyncedTripSigRef.current = getTripPlanSignature(planned, planDest);
+      setBoardItems(nextBoardItems);
       setIntakeSpec(null);
       setIntakeAnswers({});
       setInitialSelections({
@@ -883,13 +1165,13 @@ const PlannerWorkspace = () => {
         transportId: planned?.booking_state?.selected_transport_id || null,
       });
       setSaveMessage("");
-      snapshotCurrentJournal(tripReq, planned);
+      snapshotCurrentJournal(tripReq, planned, nextBoardItems);
       if (openBookingsAfter) {
         navigate("/bookings");
       }
       return planned;
     },
-    [accessToken, navigate, snapshotCurrentJournal]
+    [accessToken, activeDestination, navigate, snapshotCurrentJournal]
   );
 
   const handleBuildFullPlanFromExplore = async (suggestedRequest) => {
@@ -972,7 +1254,16 @@ const PlannerWorkspace = () => {
           accessToken,
         });
         setActiveTripData(updated);
-        snapshotCurrentJournal(activeTripRequest, updated);
+        const reshapeDest = activeTripRequest.destination || activeDestination || "";
+        const nextBoardItems = mergeTripPlanIntoBoard(
+          boardItemsRef.current,
+          updated,
+          reshapeDest,
+          { replaceScheduled: true }
+        );
+        lastSyncedTripSigRef.current = getTripPlanSignature(updated, reshapeDest);
+        setBoardItems(nextBoardItems);
+        snapshotCurrentJournal(activeTripRequest, updated, nextBoardItems);
         setMessages((prev) => [
           ...prev,
           {
@@ -1293,7 +1584,16 @@ const PlannerWorkspace = () => {
         accessToken,
       });
       setActiveTripData(updated);
-      snapshotCurrentJournal(activeTripRequest, updated);
+      const reshapeDest = activeTripRequest.destination || activeDestination || "";
+      const nextBoardItems = mergeTripPlanIntoBoard(
+        boardItemsRef.current,
+        updated,
+        reshapeDest,
+        { replaceScheduled: true }
+      );
+      lastSyncedTripSigRef.current = getTripPlanSignature(updated, reshapeDest);
+      setBoardItems(nextBoardItems);
+      snapshotCurrentJournal(activeTripRequest, updated, nextBoardItems);
       setMessages((prev) => [
         ...prev,
         { role: "user", content: message },
@@ -1362,6 +1662,7 @@ const PlannerWorkspace = () => {
     setSaveMessage("");
     setJournalsOpen(false);
     lastExploredChatCountRef.current = 0;
+    lastSyncedTripSigRef.current = "";
     sessionStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(LEGACY_SESSION_KEY);
     navigate("/");
@@ -1393,6 +1694,7 @@ const PlannerWorkspace = () => {
       }
       setActiveTripRequest(detail.trip_request || null);
       setActiveTripData(detail.trip_data || null);
+      lastSyncedTripSigRef.current = "";
       lastExploredChatCountRef.current = (detail.messages || []).filter(
         (m) => m.role === "user"
       ).length;
@@ -1412,6 +1714,7 @@ const PlannerWorkspace = () => {
   const handleRestoreJournal = (journal) => {
     setActiveTripRequest(journal.tripRequest || null);
     setActiveTripData(journal.tripData || null);
+    lastSyncedTripSigRef.current = "";
     setActiveDestination(
       journal.activeDestination || journal.tripRequest?.destination || ""
     );

@@ -175,7 +175,10 @@ const BookingsView = ({
             className="planner-followup-chip"
             onClick={handleGoToItinerary}
           >
-            <span>Open Itinerary Board</span>
+            <span>
+              Open Itinerary Board
+              {boardItems.length > 0 ? ` (${boardItems.length})` : ""}
+            </span>
             <ArrowRightIcon size={13} />
           </button>
           {activeTripData ? (
