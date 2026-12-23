@@ -3,9 +3,15 @@ import {
   LngLatBounds,
   Map as MapLibreMap,
   Marker as MapLibreMarker,
+  setWorkerUrl,
 } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { HandNote } from "./ScrapbookPrimitives.jsx";
+
+if (typeof setWorkerUrl === "function" && maplibreWorkerUrl) {
+  setWorkerUrl(maplibreWorkerUrl);
+}
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
@@ -42,7 +48,7 @@ const RASTER_FALLBACK_STYLE = {
           "https://c.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}@2x.png"
         ),
       ],
-      tileSize: 256,
+      tileSize: 512,
       attribution: "© OpenStreetMap contributors © CARTO",
     },
   },
@@ -157,6 +163,10 @@ export default function RouteMapSpread({
 }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
+  const placesRef = useRef(places);
+  const onSelectPlaceRef = useRef(onSelectPlace);
+  placesRef.current = places;
+  onSelectPlaceRef.current = onSelectPlace;
   const [points, setPoints] = useState([]);
   const [loading, setLoading] = useState(false);
   const [mapFailed, setMapFailed] = useState(false);
@@ -230,6 +240,11 @@ export default function RouteMapSpread({
     };
   }, [cacheKey, destination, stopNames]);
 
+  const pointsKey = useMemo(
+    () => points.map((pt) => `${pt.name}:${pt.lat.toFixed(5)},${pt.lon.toFixed(5)}`).join("|"),
+    [points]
+  );
+
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || points.length === 0) return undefined;
@@ -263,15 +278,15 @@ export default function RouteMapSpread({
         pinEl.title = pt.name;
         pinEl.setAttribute("aria-label", `Stop ${idx + 1}: ${pt.name}`);
 
-        const matchedPlace = (places || []).find(
+        const matchedPlace = (placesRef.current || []).find(
           (p) =>
             (p?.title || p?.name || "").toLowerCase() ===
             (pt.name || "").toLowerCase()
         );
-        if (matchedPlace && onSelectPlace) {
+        if (matchedPlace && onSelectPlaceRef.current) {
           pinEl.addEventListener("click", (e) => {
             e.stopPropagation();
-            onSelectPlace(matchedPlace);
+            onSelectPlaceRef.current?.(matchedPlace);
           });
         }
 
@@ -296,6 +311,8 @@ export default function RouteMapSpread({
         center: [points[0].lon, points[0].lat],
         zoom: 12.5,
         attributionControl: false,
+        refreshExpiredTiles: false,
+        maxTileCacheSize: 50,
         transformRequest: (url) => {
           if (CARTO_API_KEY && /cartocdn\.com|carto\.com/i.test(url)) {
             return { url: withCartoKey(url) };
@@ -347,7 +364,8 @@ export default function RouteMapSpread({
       }
       mapInstanceRef.current = null;
     };
-  }, [points, places, onSelectPlace]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pointsKey]);
 
   if (stopNames.length === 0) return null;
 

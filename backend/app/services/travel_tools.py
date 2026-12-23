@@ -423,8 +423,10 @@ async def discover_stays(
             budget.consume_tool_call("overpass_places")
         osm_places = await discover_osm_places(destination, cache=cache)
         for p in osm_places:
-            if osm_lat is None and p.lat is not None and p.lon is not None:
-                osm_lat, osm_lon = p.lat, p.lon
+            p_lat = getattr(p, "lat", None)
+            p_lon = getattr(p, "lon", None)
+            if osm_lat is None and p_lat is not None and p_lon is not None:
+                osm_lat, osm_lon = p_lat, p_lon
         osm_hotels = [
             p
             for p in osm_places

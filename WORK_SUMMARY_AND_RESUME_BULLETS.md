@@ -1,3 +1,14 @@
+---
+name: ghumo-resume
+description: Use for Ghumo/Wanderlust resume matching, agentic travel planning, LangGraph, tool orchestration, backend guardrails, full-stack AI, and evaluation work.
+---
+
+# Ghumo / Wanderlust — Resume Knowledge
+
+**Provides:** Resume-ready bullets, architecture evidence, test and evaluation results, and technical interview material for the agentic trip planning platform.
+
+**Relevant roles:** Agentic AI Engineer, LLM Engineer, Backend/Platform Engineer, Full-Stack AI Engineer.
+
 # Wanderlust / Ghumo — Engineering Work Summary, Evals & Resume Bullet Bank
 
 > **Project:** Wanderlust (UI: *Ghumo*) — Guardrailed Agentic AI Trip Planning & Booking-Assistance Platform  

@@ -318,6 +318,8 @@ class OSMPlace:
     name: str
     category: str
     neighborhood: str | None = None
+    lat: float | None = None
+    lon: float | None = None
 
 
 async def get_fx_rate(
@@ -482,12 +484,21 @@ async def discover_osm_places(
             str(tags.get("addr:suburb") or tags.get("addr:district") or tags.get("addr:street") or "").strip()
             or None
         )
+        elem_lat = elem.get("lat")
+        elem_lon = elem.get("lon")
+        try:
+            place_lat = float(elem_lat) if elem_lat is not None else lat
+            place_lon = float(elem_lon) if elem_lon is not None else lon
+        except (TypeError, ValueError):
+            place_lat, place_lon = lat, lon
         places.append(
             OSMPlace(
                 osm_id=f"osm:{elem.get('type', 'node')}/{elem.get('id', '')}",
                 name=name[:140],
                 category=tourism_cat,
                 neighborhood=neighborhood[:100] if neighborhood else None,
+                lat=place_lat,
+                lon=place_lon,
             )
         )
 
@@ -500,6 +511,8 @@ async def discover_osm_places(
                     "name": p.name,
                     "category": p.category,
                     "neighborhood": p.neighborhood,
+                    "lat": p.lat,
+                    "lon": p.lon,
                 }
                 for p in places
             ],
