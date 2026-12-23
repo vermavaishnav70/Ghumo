@@ -5,6 +5,7 @@ import RouteMapSpread from "./RouteMapSpread.jsx";
 import {
   HandNote,
   MarkedText,
+  ProcessingPill,
   SaveHeart,
   usePhoto,
 } from "./ScrapbookPrimitives.jsx";
@@ -901,10 +902,9 @@ export default function ExploreView({
               className="sb-spread sb-spread-loading"
               style={{ marginTop: "32px", minHeight: "180px", width: "min(92vw, 480px)" }}
             >
-              <HandNote
-                text="Pinning polaroids & sketching your route…"
-                color="#FF5364"
-                tilt={-2}
+              <ProcessingPill
+                label="Pinning polaroids & sketching your route…"
+                variant="compass"
               />
               <span style={{ fontSize: "13px", color: "#66635e" }}>
                 Curating places, map pins, seasons, and stays
@@ -1131,10 +1131,9 @@ export default function ExploreView({
             {/* Loading Shimmer Spread when exploring further */}
             {exploring ? (
               <section className="sb-spread sb-spread-loading">
-                <HandNote
-                  text="Adding new spreads…"
-                  color="#FF5364"
-                  tilt={-2}
+                <ProcessingPill
+                  label="Adding new spreads & scouting photos…"
+                  variant="compass"
                 />
                 <span style={{ fontSize: "13px", color: "#66635e" }}>
                   Fetching photos, map stops, and stays

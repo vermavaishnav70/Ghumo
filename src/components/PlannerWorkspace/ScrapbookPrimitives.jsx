@@ -479,3 +479,107 @@ function FlyingThumbnail({ flight, onComplete }) {
     </div>
   );
 }
+
+function inferProcessingVariant(label = "", variant = "auto") {
+  if (variant && variant !== "auto") return variant;
+  const low = String(label || "").toLowerCase();
+  if (/\b(?:train|rail|bus|car|road|ground|transit|driving)\b/.test(low)) {
+    return "train";
+  }
+  if (/\b(?:flight|air|fly|fare|airline|duffel)\b/.test(low)) {
+    return "flight";
+  }
+  if (/\b(?:stay|hotel|hostel|room|accommodation|trivago)\b/.test(low)) {
+    return "stay";
+  }
+  if (/\b(?:reshap|rearrang|board|draft|itinerary|validat|updat|edit|plan)\b/.test(low)) {
+    return "pen";
+  }
+  return "compass";
+}
+
+function ProcessingIcon({ variant }) {
+  if (variant === "train") {
+    return (
+      <span className="sb-proc-track sb-proc-train" aria-hidden="true">
+        <span className="sb-proc-rail" />
+        <svg className="sb-proc-mover" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="5" y="4" width="14" height="13" rx="3" />
+          <path d="M5 11h14" />
+          <circle cx="9" cy="14" r="1" fill="currentColor" stroke="none" />
+          <circle cx="15" cy="14" r="1" fill="currentColor" stroke="none" />
+          <path d="M8 17l-2 3M16 17l2 3" />
+        </svg>
+      </span>
+    );
+  }
+  if (variant === "flight") {
+    return (
+      <span className="sb-proc-track sb-proc-flight" aria-hidden="true">
+        <span className="sb-proc-rail sb-proc-rail-arc" />
+        <svg className="sb-proc-mover" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M22 2L11 13" />
+          <path d="M22 2L15 22l-4-9-9-4 20-7z" />
+        </svg>
+      </span>
+    );
+  }
+  if (variant === "stay") {
+    return (
+      <span className="sb-proc-track sb-proc-stay" aria-hidden="true">
+        <svg className="sb-proc-bob" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 11l9-7 9 7" />
+          <path d="M5 10v10h14V10" />
+          <path d="M9 20v-6h6v6" />
+        </svg>
+      </span>
+    );
+  }
+  if (variant === "pen") {
+    return (
+      <span className="sb-proc-track sb-proc-pen" aria-hidden="true">
+        <svg className="sb-proc-tilt" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 19l7-7 3 3-7 7-3-3z" />
+          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+          <path d="M2 2l7.586 7.586" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className="sb-proc-track sb-proc-compass" aria-hidden="true">
+      <svg className="sb-proc-spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" fill="currentColor" stroke="none" opacity="0.22" />
+        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * Lighter inline animated icon pill for pending / processing stages across
+ * Chat, Explore, Itinerary, and Bookings.
+ */
+export function ProcessingPill({
+  label = "Working on it…",
+  variant = "auto",
+  className = "",
+}) {
+  const resolvedVariant = inferProcessingVariant(label, variant);
+  return (
+    <div
+      className={`sb-processing-pill is-${resolvedVariant} ${className}`.trim()}
+      role="status"
+      aria-live="polite"
+    >
+      <ProcessingIcon variant={resolvedVariant} />
+      <span className="sb-processing-label">{label}</span>
+      <span className="sb-pill-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+    </div>
+  );
+}

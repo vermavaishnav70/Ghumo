@@ -9,7 +9,7 @@ import {
   sliderValueToUsd,
   usdToSliderValue,
 } from "../../utils/currency.js";
-import { SaveHeart } from "./ScrapbookPrimitives.jsx";
+import { ProcessingPill, SaveHeart } from "./ScrapbookPrimitives.jsx";
 
 const CHAT_STARTERS = [
   {
@@ -415,6 +415,7 @@ const ChatView = ({
 
             const planSnapshot = msg.tripData;
             const topFlight = planSnapshot?.flights?.[0];
+            const topTransport = planSnapshot?.transport_options?.[0];
             const topStay = planSnapshot?.stays?.[0];
             const totalEst = planSnapshot?.cost_breakdown?.estimated_total;
             const currency = planSnapshot?.cost_breakdown?.currency || "USD";
@@ -662,23 +663,32 @@ const ChatView = ({
                     ) : null}
 
                     <div className="planner-plan-preview-stats">
-                      <div className="planner-stat-box">
-                        <span>
-                          Flight · {renderTrustLabel(topFlight, "Estimated")}
-                        </span>
-                        <strong>
-                          {topFlight
-                            ? `${topFlight.airline} (${formatCurrencyAmount(
-                                convertUsdAmount(topFlight.total_price, {
-                                  displayCurrency: currency,
-                                  localCurrency: currency,
-                                  fxRate,
-                                }),
-                                currency
-                              )})`
-                            : "Compare in Bookings"}
-                        </strong>
-                      </div>
+                      {!topFlight && topTransport ? (
+                        <div className="planner-stat-box">
+                          <span>
+                            {topTransport.mode} · {renderTrustLabel(topTransport, "Handoff")}
+                          </span>
+                          <strong>{topTransport.provider}</strong>
+                        </div>
+                      ) : (
+                        <div className="planner-stat-box">
+                          <span>
+                            Flight · {renderTrustLabel(topFlight, "Estimated")}
+                          </span>
+                          <strong>
+                            {topFlight
+                              ? `${topFlight.airline} (${formatCurrencyAmount(
+                                  convertUsdAmount(topFlight.total_price, {
+                                    displayCurrency: currency,
+                                    localCurrency: currency,
+                                    fxRate,
+                                  }),
+                                  currency
+                                )})`
+                              : "Compare in Bookings"}
+                          </strong>
+                        </div>
+                      )}
                       <div className="planner-stat-box">
                         <span>
                           Stay · {renderTrustLabel(topStay, "Estimated")}
@@ -798,10 +808,10 @@ const ChatView = ({
           })}
 
           {sending ? (
-            <div className="planner-live-pill">
-              <span className="planner-ambient-dot" aria-hidden="true" />
-              <span>{liveStep || "Planning and checking options…"}</span>
-            </div>
+            <ProcessingPill
+              label={liveStep || "Planning and checking options…"}
+              className="planner-live-processing"
+            />
           ) : null}
         </div>
       )}

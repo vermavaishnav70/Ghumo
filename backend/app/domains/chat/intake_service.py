@@ -16,7 +16,11 @@ from app.schemas.trips import (
 )
 from app.services.external_tools import resolve_trip_currency
 from app.services.providers.router import ModelRouter
-from app.services.travel_tools import parse_budget_answer, parse_trip_intake
+from app.services.travel_tools import (
+    parse_budget_answer,
+    parse_transport_mode,
+    parse_trip_intake,
+)
 
 logger = get_logger("wanderlust.chat.intake")
 
@@ -24,13 +28,17 @@ INTAKE_SYSTEM_INSTRUCTION = (
     "You are Ghumo, an editorial AI travel planner. Extract structured trip parameters "
     "from the user's message and prior spec. Recognize ANY global city, region, or country "
     "(not just major capitals). Do not invent facts the user did not state (leave missing "
-    "fields null). If any essential field among destination, origin (departure city), "
-    "number_of_days (1-10), budget ('Low', 'Medium', or 'High'), or travelers (1-20) is "
-    "still missing, write a warm 1-2 sentence assistant_message and generate concise "
-    "follow_up_questions ONLY for those missing fields, with 3-4 practical clickable options "
-    "tailored to the user's request. IMPORTANT: for 'number_of_days' and 'travelers', "
-    "options MUST be exact single integers as strings like [\"1\", \"2\", \"3\", \"4\"] — "
-    "NEVER ranges or symbols like \"3-4\" or \"5+\"."
+    "fields null). Capture transport_mode ('flight', 'train', 'bus', 'car', or 'any') "
+    "whenever the traveler mentions how they want to travel (e.g., train, road trip, bus, flight). "
+    "If any essential field among destination, origin (departure city), number_of_days (1-10), "
+    "budget ('Low', 'Medium', or 'High'), or travelers (1-20) is still missing, write a warm "
+    "1-2 sentence assistant_message and generate 1 to 3 DYNAMIC, context-aware follow_up_questions "
+    "tailored specifically to this destination and trip style (never generic boilerplate). "
+    "When 1-2 essential fields are missing and transport_mode is not yet known, include a "
+    "'transport_mode' question with practical options (e.g., ['Train', 'Flight', 'Road trip', 'Flexible']), "
+    "or a destination-tailored preference question ('pace', 'stay_style', or 'interests') up to 3 questions total. "
+    "IMPORTANT: for 'number_of_days' and 'travelers', options MUST be exact single integers as strings "
+    "like [\"1\", \"2\", \"3\", \"4\"] — NEVER ranges or symbols like \"3-4\" or \"5+\"."
 )
 
 
@@ -50,8 +58,12 @@ class _LLMQuestion(BaseModel):
         "number_of_days",
         "budget",
         "travelers",
+        "transport_mode",
         "trip_start",
         "itinerary_type",
+        "pace",
+        "stay_style",
+        "interests",
     ]
     question: str = Field(min_length=4, max_length=220)
     placeholder: str = Field(default="", max_length=100)
@@ -67,6 +79,7 @@ class _LLMIntakeOutput(BaseModel):
     itinerary_type: str | None = Field(default=None, max_length=80)
     budget: Literal["Low", "Medium", "High"] | None = None
     budget_amount: int | None = Field(default=None, ge=50, le=500000)
+    transport_mode: Literal["flight", "train", "bus", "car", "any"] | None = None
     preferences: list[str] = Field(default_factory=list, max_length=8)
     assistant_message: str = Field(min_length=4, max_length=500)
     follow_up_questions: list[_LLMQuestion] = Field(default_factory=list, max_length=5)
@@ -114,6 +127,13 @@ def _default_question_for_field(field: str, destination: str | None) -> Clarific
             question="What budget tier fits best?",
             placeholder="Low, Medium, or High",
             options=["Low", "Medium", "High"],
+        )
+    if field == "transport_mode":
+        return ClarificationQuestion(
+            field="transport_mode",
+            question=f"How would you prefer to get to {destination or 'your destination'}?",
+            placeholder="Train, Flight, Road trip, or Flexible",
+            options=["Train", "Flight", "Road trip", "Flexible"],
         )
     return ClarificationQuestion(
         field="travelers",
@@ -186,6 +206,8 @@ async def analyze_trip_intake_with_llm(
         merged.budget = llm_parsed.budget
     if not merged.budget_amount and llm_parsed.budget_amount:
         merged.budget_amount = llm_parsed.budget_amount
+    if not merged.transport_mode and llm_parsed.transport_mode:
+        merged.transport_mode = llm_parsed.transport_mode
     if not merged.itinerary_type and llm_parsed.itinerary_type:
         merged.itinerary_type = llm_parsed.itinerary_type.strip()[:80]
     if not merged.trip_start and llm_parsed.trip_start:
@@ -221,6 +243,16 @@ async def analyze_trip_intake_with_llm(
             merged.budget = parsed_tier
         if parsed_amount is not None:
             merged.budget_amount = parsed_amount
+    if answers.get("transport_mode") is not None:
+        parsed_mode = parse_transport_mode(answers["transport_mode"])
+        if parsed_mode:
+            merged.transport_mode = parsed_mode
+    for dyn_key in ("pace", "stay_style", "interests", "vibe"):
+        dyn_val = answers.get(dyn_key)
+        if dyn_val and str(dyn_val).strip():
+            clean_dyn = str(dyn_val).strip()[:80]
+            if clean_dyn not in merged.preferences:
+                merged.preferences = (list(merged.preferences or []) + [clean_dyn])[:10]
 
     missing: list[str] = []
     if not merged.destination:
@@ -251,6 +283,7 @@ async def analyze_trip_intake_with_llm(
                 user_currency=sanitized_payload.user_currency,
                 prompt=sanitized_payload.prompt,
             ),
+            transport_mode=merged.transport_mode or "any",
             preferences=merged.preferences[:10],
             natural_language_query=sanitized_payload.prompt,
         )
@@ -268,7 +301,8 @@ async def analyze_trip_intake_with_llm(
 
     llm_q_map = {q.field: q for q in llm_parsed.follow_up_questions}
     questions: list[ClarificationQuestion] = []
-    for field in missing:
+    # Prioritize up to 3 focused questions per turn (essential missing fields first, plus dynamic transport/preference if room)
+    for field in missing[:3]:
         if field in llm_q_map:
             lq = llm_q_map[field]
             questions.append(
@@ -282,6 +316,35 @@ async def analyze_trip_intake_with_llm(
             )
         else:
             questions.append(_default_question_for_field(field, merged.destination))
+
+    # Add up to 1 dynamic transport_mode or context-aware preference question if under the 3-question cap
+    if len(questions) < 3:
+        dynamic_candidates = [
+            q
+            for q in llm_parsed.follow_up_questions
+            if q.field not in {item.field for item in questions}
+            and (q.field != "transport_mode" or not merged.transport_mode)
+            and q.field in {"transport_mode", "pace", "stay_style", "interests"}
+        ]
+        if dynamic_candidates:
+            dq = dynamic_candidates[0]
+            questions.append(
+                ClarificationQuestion(
+                    field=dq.field,
+                    question=dq.question.strip(),
+                    placeholder=dq.placeholder.strip(),
+                    options=[opt.strip() for opt in dq.options if opt.strip()][:6]
+                    or (
+                        _default_question_for_field("transport_mode", merged.destination).options
+                        if dq.field == "transport_mode"
+                        else []
+                    ),
+                )
+            )
+        elif not merged.transport_mode and len(questions) < 3:
+            questions.append(_default_question_for_field("transport_mode", merged.destination))
+
+    questions = questions[:3]
 
     return TripIntakeData(
         ready_to_plan=False,

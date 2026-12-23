@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { HandNote, SaveHeart, usePhoto } from "./ScrapbookPrimitives.jsx";
+import { HandNote, ProcessingPill, SaveHeart, usePhoto } from "./ScrapbookPrimitives.jsx";
 import AskPanel, { PLANNER_ITEM_MIME } from "./AskPanel.jsx";
 import { arrangeBoard, getNextDayLabel } from "./boardArrange.js";
 import { Camera } from "./boardCamera.js";
@@ -594,14 +594,12 @@ export default function ItineraryView({
         </div>
       </div>
 
-      {busy ? (
-        <div className="itn-busy-pill" data-board-ui="true" role="status">
-          <span className="pl-ask-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span>Reshaping your board…</span>
+      {busy || askBusy ? (
+        <div className="itn-busy-pill" data-board-ui="true">
+          <ProcessingPill
+            label={busy ? "Rearranging your board…" : "Searching suggestions…"}
+            variant={busy ? "pen" : "compass"}
+          />
         </div>
       ) : null}
 

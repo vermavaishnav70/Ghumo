@@ -1495,3 +1495,178 @@
     display: none;
   }
 }
+
+/* Lighter inline animated icon pill (ProcessingPill) */
+.sb-processing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 16px 9px 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #111111;
+  border: 1px solid rgba(17, 17, 17, 0.1);
+  box-shadow: 0 6px 20px rgba(17, 17, 17, 0.06);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  max-width: min(92vw, 520px);
+}
+
+.sb-processing-label {
+  color: #1f1e1b;
+}
+
+.sb-proc-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 20px;
+  color: #ff5364;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.sb-proc-rail {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 2px;
+  border-bottom: 1.5px dashed rgba(255, 83, 100, 0.42);
+}
+
+.sb-proc-rail-arc {
+  bottom: 4px;
+  transform: rotate(-10deg);
+}
+
+.sb-proc-train .sb-proc-mover {
+  animation: sbGlideX 1.6s ease-in-out infinite;
+}
+
+.sb-proc-flight .sb-proc-mover {
+  animation: sbGlideArc 1.75s ease-in-out infinite;
+}
+
+.sb-proc-bob {
+  animation: sbBob 1.3s ease-in-out infinite;
+}
+
+.sb-proc-tilt {
+  transform-origin: 4px 20px;
+  animation: sbPenTilt 1.35s ease-in-out infinite;
+}
+
+.sb-proc-spin {
+  animation: sbCompassSwing 2.2s ease-in-out infinite;
+}
+
+.sb-pill-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.sb-pill-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ff5364;
+  opacity: 0.35;
+  animation: sbDotPulse 1.2s ease-in-out infinite;
+}
+
+.sb-pill-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.sb-pill-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes sbGlideX {
+  0% {
+    transform: translateX(-10px);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translateX(10px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-10px);
+    opacity: 0.55;
+  }
+}
+
+@keyframes sbGlideArc {
+  0% {
+    transform: translate(-10px, 3px) rotate(-6deg);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate(9px, -3px) rotate(4deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-10px, 3px) rotate(-6deg);
+    opacity: 0.55;
+  }
+}
+
+@keyframes sbBob {
+  0%,
+  100% {
+    transform: translateY(1.5px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes sbPenTilt {
+  0%,
+  100% {
+    transform: translateX(-3px) rotate(-8deg);
+  }
+  50% {
+    transform: translateX(4px) rotate(6deg);
+  }
+}
+
+@keyframes sbCompassSwing {
+  0%,
+  100% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(22deg);
+  }
+}
+
+@keyframes sbDotPulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-proc-train .sb-proc-mover,
+  .sb-proc-flight .sb-proc-mover,
+  .sb-proc-bob,
+  .sb-proc-tilt,
+  .sb-proc-spin,
+  .sb-pill-dots span {
+    animation: none;
+    opacity: 0.9;
+  }
+}

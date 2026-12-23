@@ -122,7 +122,8 @@ def test_langgraph_workflow_populates_candidates_validation_and_checkpoints() ->
     assert data.booking_state is not None
     assert data.booking_state.status == "awaiting_approval"
     assert data.booking_state.approved_by_user is False
-    assert len(data.checkpoints) == 6
+    assert len(data.checkpoints) == 7
+    assert any(cp.step == "routing" for cp in data.checkpoints)
 
 
 def test_select_options_and_approve_booking_endpoints() -> None:
@@ -195,4 +196,81 @@ def test_select_options_and_approve_booking_endpoints() -> None:
     assert approved_data["booking_state"]["approved_by_user"] is True
     assert "NOT charged" in approved_data["booking_state"]["limitation_notice"]
     assert len(approved_data["booking_state"]["booking_links"]) == 2
+
+
+def test_dynamic_intake_captures_transport_mode_and_caps_questions() -> None:
+    orchestrator = TripPlanningOrchestrator(providers=[StubAIProvider()])
+
+    # Free-text train preference captured directly in ready_to_plan request
+    train_res = asyncio.run(
+        orchestrator.analyze_intake(
+            TripIntakeRequest(
+                prompt="Plan a 3-day trip from Mumbai to Varanasi by train for 2 travelers on a Medium budget"
+            )
+        )
+    )
+    assert train_res.ready_to_plan is True
+    assert train_res.trip_request is not None
+    assert train_res.trip_request.transport_mode == "train"
+
+    # Follow-up question count capped to 1-3 and includes dynamic transport_mode when room
+    partial_res = asyncio.run(
+        orchestrator.analyze_intake(
+            TripIntakeRequest(prompt="Plan a 3-day trip from Mumbai to Varanasi for 2 travelers")
+        )
+    )
+    assert partial_res.ready_to_plan is False
+    assert 1 <= len(partial_res.follow_up_questions) <= 3
+    q_fields = {q.field for q in partial_res.follow_up_questions}
+    assert "budget" in q_fields
+    assert "transport_mode" in q_fields
+
+    # Explicit dynamic answers fold cleanly into transport_mode and preferences
+    answered_res = asyncio.run(
+        orchestrator.analyze_intake(
+            TripIntakeRequest(
+                prompt="Plan a 3-day trip from Mumbai to Varanasi for 2 travelers",
+                current_spec=partial_res.extracted_spec,
+                answers={
+                    "budget": "Medium",
+                    "transport_mode": "Train",
+                    "pace": "Slow & relaxed",
+                },
+            )
+        )
+    )
+    assert answered_res.ready_to_plan is True
+    assert answered_res.trip_request is not None
+    assert answered_res.trip_request.transport_mode == "train"
+    assert "Slow & relaxed" in answered_res.trip_request.preferences
+
+
+def test_research_router_skips_flights_when_train_preferred() -> None:
+    orchestrator = TripPlanningOrchestrator(providers=[StubAIProvider()])
+    request = TripPlanRequest(
+        destination="Varanasi",
+        origin="Mumbai",
+        number_of_days=3,
+        travelers=2,
+        itinerary_type="Heritage",
+        budget="Medium",
+        transport_mode="train",
+        natural_language_query="I prefer to go with train from Mumbai to Varanasi",
+    )
+
+    result = asyncio.run(orchestrator.plan_trip(request))
+    data = result.data
+
+    assert data.flights == []
+    assert len(data.transport_options) == 2
+    assert all(opt.mode == "Train" for opt in data.transport_options)
+    assert all(opt.trust_level == "HANDOFF" for opt in data.transport_options)
+    assert all(opt.estimated_cost == 0 for opt in data.transport_options)
+    assert data.cost_breakdown is not None
+    assert data.cost_breakdown.flights_total == 0
+    assert data.guardrail_report is not None
+    assert data.guardrail_report.blocked_urls == 0
+    assert any(cp.step == "routing" for cp in data.checkpoints)
+    assert "train" in next(cp.summary.lower() for cp in data.checkpoints if cp.step == "routing")
+
 

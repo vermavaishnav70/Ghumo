@@ -594,9 +594,207 @@ async def discover_transport(
     request: TripPlanRequest,
     *,
     budget: ToolCallBudget | None = None,
+    preferred_mode: str = "any",
 ) -> list[TransportOption]:
-    """Static formula-based local transit estimates have been removed."""
-    return []
+    """Build grounded ground-transport handoff options (Rome2Rio / Google Maps) without fake fares."""
+    if budget is not None:
+        budget.assert_tool_allowed("research", "discover_transport")
+        budget.consume_tool_call("discover_transport")
+
+    origin = (request.origin or "").strip()
+    destination = (request.destination or "").strip()
+    if not destination:
+        return []
+
+    mode = (preferred_mode or request.transport_mode or "any").strip().lower()
+    if mode not in {"train", "bus", "car", "any"}:
+        mode = "any"
+
+    origin_slug = re.sub(r"[^a-z0-9]+", "-", origin.lower()).strip("-") if origin else ""
+    dest_slug = re.sub(r"[^a-z0-9]+", "-", destination.lower()).strip("-")
+    rome2rio_url = (
+        f"https://www.rome2rio.com/s/{quote_plus(origin_slug)}/{quote_plus(dest_slug)}"
+        if origin_slug and dest_slug
+        else f"https://www.rome2rio.com/s/{quote_plus(dest_slug or destination)}"
+    )
+    maps_travelmode = "driving" if mode == "car" else "transit"
+    maps_url = (
+        f"https://www.google.com/maps/dir/?api=1&origin={quote_plus(origin)}"
+        f"&destination={quote_plus(destination)}&travelmode={maps_travelmode}"
+        if origin
+        else f"https://www.google.com/maps/search/?api=1&query={quote_plus(destination)}"
+    )
+    route_label = f"{origin} → {destination}" if origin else f"Routes to {destination}"
+    now = datetime.now(tz=timezone.utc)
+    currency = (request.currency or "USD").strip().upper()
+    seed = _stable_offset(f"transport:{mode}:{origin}:{destination}", 1000)
+
+    if mode == "train":
+        return [
+            TransportOption(
+                id=f"tr-rail-{seed}",
+                mode="Train",
+                provider="Rome2Rio Rail Search",
+                route_summary=f"Express & intercity rail — {route_label}",
+                duration="See live schedule",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check operator fare rules on booking site",
+                fit_score=92,
+                fit_reason="Matches your preference to travel by train (flights skipped).",
+                source_name="Rome2Rio",
+                booking_url=rome2rio_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live schedules & fares on partner site",
+                recommended=True,
+            ),
+            TransportOption(
+                id=f"tr-gmaps-{seed}",
+                mode="Train",
+                provider="Google Maps Transit",
+                route_summary=f"Rail & transit directions — {route_label}",
+                duration="See live schedule",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check operator fare rules on booking site",
+                fit_score=84,
+                fit_reason="Station-to-station connections and transfer timings.",
+                source_name="Google Maps",
+                booking_url=maps_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live schedules & fares on partner site",
+                recommended=False,
+            ),
+        ]
+
+    if mode == "bus":
+        return [
+            TransportOption(
+                id=f"tr-bus-{seed}",
+                mode="Intercity Bus",
+                provider="Rome2Rio Coach Search",
+                route_summary=f"Intercity bus & coach — {route_label}",
+                duration="See live schedule",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check operator fare rules on booking site",
+                fit_score=92,
+                fit_reason="Matches your preference to travel by bus (flights skipped).",
+                source_name="Rome2Rio",
+                booking_url=rome2rio_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live schedules & fares on partner site",
+                recommended=True,
+            ),
+            TransportOption(
+                id=f"tr-gmaps-{seed}",
+                mode="Intercity Bus",
+                provider="Google Maps Transit",
+                route_summary=f"Transit route options — {route_label}",
+                duration="See live schedule",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check operator fare rules on booking site",
+                fit_score=84,
+                fit_reason="Compare departures, stops, and arrival terminals.",
+                source_name="Google Maps",
+                booking_url=maps_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live schedules & fares on partner site",
+                recommended=False,
+            ),
+        ]
+
+    if mode == "car":
+        return [
+            TransportOption(
+                id=f"tr-drive-{seed}",
+                mode="Road Trip / Car",
+                provider="Google Maps Driving",
+                route_summary=f"Self-drive & road trip — {route_label}",
+                duration="See live ETA",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check rental/fuel terms before departure",
+                fit_score=92,
+                fit_reason="Matches your preference for a road trip / driving route (flights skipped).",
+                source_name="Google Maps",
+                booking_url=maps_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live traffic, tolls & fuel estimates",
+                recommended=True,
+            ),
+            TransportOption(
+                id=f"tr-r2r-{seed}",
+                mode="Road Trip / Car",
+                provider="Rome2Rio Route Compare",
+                route_summary=f"Highway & rideshare compare — {route_label}",
+                duration="See live ETA",
+                estimated_cost=0,
+                currency=currency,
+                cancellation_terms="Check operator fare rules on booking site",
+                fit_score=84,
+                fit_reason="Backup comparison alongside bus or rail segments.",
+                source_name="Rome2Rio",
+                booking_url=rome2rio_url,
+                verified=False,
+                trust_level="HANDOFF",
+                fetched_at=now,
+                verification_note="Verify live schedules & fares on partner site",
+                recommended=False,
+            ),
+        ]
+
+    return [
+        TransportOption(
+            id=f"tr-any-{seed}",
+            mode="Ground Transit",
+            provider="Rome2Rio Multi-Modal",
+            route_summary=f"Rail, bus & road options — {route_label}",
+            duration="See live schedule",
+            estimated_cost=0,
+            currency=currency,
+            cancellation_terms="Check operator fare rules on booking site",
+            fit_score=92,
+            fit_reason="Compares ground transport options without booking flights.",
+            source_name="Rome2Rio",
+            booking_url=rome2rio_url,
+            verified=False,
+            trust_level="HANDOFF",
+            fetched_at=now,
+            verification_note="Verify live schedules & fares on partner site",
+            recommended=True,
+        ),
+        TransportOption(
+            id=f"tr-gmaps-{seed}",
+            mode="Ground Transit",
+            provider="Google Maps Transit",
+            route_summary=f"Overland route directions — {route_label}",
+            duration="See live schedule",
+            estimated_cost=0,
+            currency=currency,
+            cancellation_terms="Check operator fare rules on booking site",
+            fit_score=84,
+            fit_reason="Live station transfers and overland travel times.",
+            source_name="Google Maps",
+            booking_url=maps_url,
+            verified=False,
+            trust_level="HANDOFF",
+            fetched_at=now,
+            verification_note="Verify live schedules & fares on partner site",
+            recommended=False,
+        ),
+    ]
 
 
 @tool
@@ -1034,6 +1232,37 @@ def build_booking_state(
     )
 
 
+def parse_transport_mode(raw: object) -> Literal["flight", "train", "bus", "car", "any"] | None:
+    """Detect preferred travel mode ('flight', 'train', 'bus', 'car', or 'any') from user text/answers."""
+    if raw is None:
+        return None
+    low = str(raw).strip().lower()
+    if not low:
+        return None
+    if re.search(
+        r"\b(?:by\s+train|prefer\s+train|train\s+only|rail|railway|vande\s+bharat|rajdhani|shatabdi|amtrak|eurostar|shinkansen)\b"
+        r"|^train$",
+        low,
+    ):
+        return "train"
+    if re.search(r"\b(?:by\s+bus|prefer\s+bus|sleeper\s+bus|volvo\s+bus|coach)\b|^bus$", low):
+        return "bus"
+    if re.search(
+        r"\b(?:road\s*trip|by\s+car|self[- ]?drive|driving|drive\s+there|rental\s+car|by\s+cab|prefer\s+car)\b"
+        r"|^car$|^road\s*trip$",
+        low,
+    ):
+        return "car"
+    if re.search(
+        r"\b(?:by\s+flight|by\s+air|prefer\s+flight|fly\s+there|flying|direct\s+flight)\b|^flight$",
+        low,
+    ):
+        return "flight"
+    if re.search(r"\b(?:flexible|any\s+mode|either|no\s+preference)\b|^any$", low):
+        return "any"
+    return None
+
+
 def parse_budget_answer(raw_budget: object) -> tuple[Literal["Low", "Medium", "High"] | None, int | None]:
     """Parse flexible budget answers like 'Medium (₹56,000)', 'Low (₹10,000)', or 'High'."""
     if raw_budget is None:
@@ -1096,6 +1325,16 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
             spec.budget_amount = parsed_amount
     if answers.get("itinerary_type"):
         spec.itinerary_type = str(answers["itinerary_type"]).strip()
+    if answers.get("transport_mode") is not None:
+        parsed_mode = parse_transport_mode(answers["transport_mode"])
+        if parsed_mode:
+            spec.transport_mode = parsed_mode
+    for dyn_key in ("pace", "stay_style", "interests", "vibe"):
+        dyn_val = answers.get(dyn_key)
+        if dyn_val and str(dyn_val).strip():
+            clean_dyn = str(dyn_val).strip()[:80]
+            if clean_dyn not in spec.preferences:
+                spec.preferences.append(clean_dyn)
     if answers.get("trip_start"):
         try:
             spec.trip_start = date.fromisoformat(str(answers["trip_start"]).strip())
@@ -1186,6 +1425,12 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
             except ValueError:
                 pass
 
+    # Extract transport mode preference from free-text prompt
+    if not spec.transport_mode:
+        detected_mode = parse_transport_mode(text)
+        if detected_mode:
+            spec.transport_mode = detected_mode
+
     # Extract style & preferences
     matched_styles: list[str] = list(spec.preferences or [])
     for keyword, style_label in STYLE_KEYWORDS.items():
@@ -1218,9 +1463,9 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
         questions.append(
             ClarificationQuestion(
                 field="origin",
-                question="Which city or airport are you departing from (for flight research)?",
-                placeholder="e.g., Mumbai, New York, London",
-                options=["New Delhi", "Mumbai", "New York", "London", "Singapore"],
+                question="Which city are you starting from?",
+                placeholder="e.g., Mumbai, New Delhi, London",
+                options=["New Delhi", "Mumbai", "Bengaluru", "London"],
             )
         )
 
@@ -1257,6 +1502,20 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
             )
         )
 
+    # Dynamically include transport_mode when 1-2 core details are missing so intake stays 1-3 focused questions
+    if missing_fields and not spec.transport_mode and len(questions) < 3:
+        questions.append(
+            ClarificationQuestion(
+                field="transport_mode",
+                question=f"How would you like to travel to {spec.destination or 'your destination'}?",
+                placeholder="Train, Flight, Road trip, or Flexible",
+                options=["Train", "Flight", "Road trip", "Flexible"],
+            )
+        )
+
+    # Cap follow-up questions per turn to 1-3 focused questions
+    questions = questions[:3]
+
     ready_to_plan = len(missing_fields) == 0
     trip_request: TripPlanRequest | None = None
 
@@ -1276,12 +1535,14 @@ def parse_trip_intake(payload: TripIntakeRequest) -> TripIntakeData:
                 user_currency=payload.user_currency,
                 prompt=text,
             ),
+            transport_mode=spec.transport_mode or "any",
             preferences=spec.preferences,
             natural_language_query=text,
         )
+        mode_note = f" by {spec.transport_mode}" if spec.transport_mode and spec.transport_mode != "any" else ""
         assistant_message = (
             f"All essential details captured for your {spec.number_of_days}-day "
-            f"{spec.itinerary_type} trip from {spec.origin} to {spec.destination} "
+            f"{spec.itinerary_type} trip from {spec.origin} to {spec.destination}{mode_note} "
             f"for {spec.travelers} traveler(s) ({spec.budget} budget). Ready to launch the LangGraph research & validation workflow."
         )
     else:

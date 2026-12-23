@@ -6,7 +6,9 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
+import re
+from typing import Literal
 
 from app.core.config import get_settings
 from app.core.logging import get_logger, log_event
@@ -61,6 +63,7 @@ from app.services.travel_tools import (
     discover_transport,
     discover_web_context,
     evaluate_and_rank_options,
+    parse_transport_mode,
     validate_trip_options,
 )
 from app.services.weather import WeatherService, WeatherServiceError
@@ -68,11 +71,43 @@ from app.services.weather import WeatherService, WeatherServiceError
 logger = get_logger("wanderlust.agent_graph")
 
 
+class _ResearchRouteDecision(BaseModel):
+    run_flights: bool = True
+    run_transport: bool = False
+    run_stays: bool = True
+    run_web_context: bool = True
+    preferred_mode: Literal["flight", "train", "bus", "car", "any"] = "any"
+    reason: str = Field(default="Standard flight + stay research.", max_length=220)
+
+
+_RESEARCH_ROUTER_SYSTEM_INSTRUCTION = (
+    "You are the research orchestrator for a travel planning agent. "
+    "Decide which discovery tools should run for this trip request: "
+    "run_flights (bool), run_transport (bool, for train/bus/car/road trip), "
+    "run_stays (bool), run_web_context (bool), preferred_mode ('flight'|'train'|'bus'|'car'|'any'), "
+    "and a brief 1-sentence reason. "
+    "Skip flights and enable run_transport when the traveler prefers train, bus, car/road trip, "
+    "or says no flights. Skip stays if they already have accommodation or are doing a day trip."
+)
+
+_SKIP_FLIGHTS_RE = re.compile(
+    r"\b(?:no\s+flights?|skip\s+flights?|without\s+flights?|already\s+booked\s+(?:my\s+|the\s+)?flights?|"
+    r"own\s+flights?|staycation|don'?t\s+(?:need|want)\s+flights?)\b",
+    flags=re.IGNORECASE,
+)
+_SKIP_STAYS_RE = re.compile(
+    r"\b(?:already\s+(?:have|booked)\s+(?:a\s+|my\s+|the\s+)?(?:hotel|stay|accommodation|airbnb)|"
+    r"staying\s+with\s+(?:friends?|family|relatives?)|no\s+hotels?|no\s+stays?|day\s+trip)\b",
+    flags=re.IGNORECASE,
+)
+
+
 class TripAgentState(TypedDict, total=False):
     mode: str
     thread_id: str
     request: TripPlanRequest
     edit_request: TripEditRequest | None
+    research_plan: dict[str, Any] | None
     weather_summary: str
     weather_available: bool
     itinerary_days: list[DayPlan]
@@ -108,7 +143,8 @@ class TripAgentState(TypedDict, total=False):
 _NODE_STREAM_LABELS: dict[str, tuple[str, str]] = {
     "input_guard": ("Safety & Input Guard", "Sanitizing inputs & checking safety rules"),
     "planning": ("Planning & Itinerary", "Generating weather-aware day-by-day itinerary"),
-    "research": ("Multi-Source Research", "Searching flights, stays, and local transit"),
+    "research_router": ("Orchestrator Routing", "Choosing flight, train, stay, and web tools"),
+    "research": ("Multi-Source Research", "Searching selected transport, stays, and context"),
     "quarantine_extract": ("Web Quarantine Extractor", "Extracting structured facts safely"),
     "evaluation": ("Option Evaluation", "Ranking options & computing cost breakdown"),
     "validation": ("Live Price & Policy Validation", "Refreshing fares and checking policies"),
@@ -166,6 +202,7 @@ class TripAgentWorkflow:
         workflow = StateGraph(TripAgentState)
         workflow.add_node("input_guard", self._input_guard_node)
         workflow.add_node("planning", self._planning_node)
+        workflow.add_node("research_router", self._research_router_node)
         workflow.add_node("research", self._research_node)
         workflow.add_node("quarantine_extract", self._quarantine_extract_node)
         workflow.add_node("evaluation", self._evaluation_node)
@@ -184,8 +221,9 @@ class TripAgentWorkflow:
         workflow.add_conditional_edges(
             "planning",
             self._should_continue_after_planning,
-            {"research": "research", "abort": END},
+            {"research_router": "research_router", "abort": END},
         )
+        workflow.add_edge("research_router", "research")
         workflow.add_edge("research", "quarantine_extract")
         workflow.add_edge("quarantine_extract", "evaluation")
         workflow.add_edge("evaluation", "validation")
@@ -206,7 +244,7 @@ class TripAgentWorkflow:
 
     @staticmethod
     def _should_continue_after_planning(state: TripAgentState) -> str:
-        return "abort" if state.get("error_message") else "research"
+        return "abort" if state.get("error_message") else "research_router"
 
     @staticmethod
     def _route_after_validation(state: TripAgentState) -> str:
@@ -382,6 +420,131 @@ class TripAgentWorkflow:
             ),
         }
 
+    async def _research_router_node(self, state: TripAgentState) -> dict:
+        request = state["request"]
+        edit_req = state.get("edit_request")
+        edit_message = edit_req.message if edit_req is not None else ""
+        combined_text = " ".join(
+            [
+                edit_message,
+                request.natural_language_query or "",
+                *(request.preferences or []),
+            ]
+        ).strip()
+
+        # Deterministic layer: explicit traveler choices always take precedence
+        req_mode = (request.transport_mode or "any").strip().lower()
+        detected_mode = (
+            parse_transport_mode(edit_message)
+            if edit_message
+            else None
+        ) or (req_mode if req_mode != "any" else parse_transport_mode(combined_text))
+
+        same_city = bool(
+            request.origin
+            and request.destination
+            and request.origin.strip().lower() == request.destination.strip().lower()
+        )
+        is_staycation = "staycation" in combined_text.lower() or same_city
+        skip_flights = bool(_SKIP_FLIGHTS_RE.search(combined_text)) or is_staycation
+        skip_stays = bool(_SKIP_STAYS_RE.search(combined_text))
+
+        decision: _ResearchRouteDecision | None = None
+        if detected_mode in {"train", "bus", "car"}:
+            decision = _ResearchRouteDecision(
+                run_flights=False,
+                run_transport=True,
+                run_stays=not skip_stays,
+                run_web_context=True,
+                preferred_mode=detected_mode,  # type: ignore[arg-type]
+                reason=f"Skipped flights because traveler prefers {detected_mode}; searching {detected_mode} options & stays."
+                if not skip_stays
+                else f"Skipped flights & stays; searching {detected_mode} options only.",
+            )
+        elif skip_flights:
+            decision = _ResearchRouteDecision(
+                run_flights=False,
+                run_transport=not is_staycation,
+                run_stays=not skip_stays,
+                run_web_context=True,
+                preferred_mode="any",
+                reason="Skipped flights per traveler request.",
+            )
+        elif detected_mode == "flight":
+            decision = _ResearchRouteDecision(
+                run_flights=True,
+                run_transport=False,
+                run_stays=not skip_stays,
+                run_web_context=True,
+                preferred_mode="flight",
+                reason="Traveler prefers flights; running flight & stay research."
+                if not skip_stays
+                else "Traveler prefers flights; skipping stay research.",
+            )
+        elif skip_stays:
+            decision = _ResearchRouteDecision(
+                run_flights=True,
+                run_transport=False,
+                run_stays=False,
+                run_web_context=True,
+                preferred_mode="any",
+                reason="Skipped stay search per traveler request; running flight research.",
+            )
+
+        # Hybrid LLM layer when no explicit deterministic override matched and context text is present
+        if decision is None and combined_text:
+            fast_chain = self._router.get_chain("fast")
+            router_prompt = (
+                f"Origin: {request.origin or 'unspecified'}\n"
+                f"Destination: {request.destination}\n"
+                f"Days: {request.number_of_days}, Travelers: {request.travelers}, Budget: {request.budget}\n"
+                f"Explicit transport_mode: {request.transport_mode}\n"
+                f"Preferences: {request.preferences}\n"
+                f"Traveler message: {combined_text[:800]}"
+            )
+            for provider in fast_chain:
+                try:
+                    raw = await provider.extract_structured(
+                        system_instruction=_RESEARCH_ROUTER_SYSTEM_INSTRUCTION,
+                        prompt=router_prompt,
+                        schema=_ResearchRouteDecision,
+                    )
+                    if isinstance(raw, dict):
+                        decision = _ResearchRouteDecision.model_validate(raw)
+                        break
+                except Exception as error:  # noqa: BLE001
+                    log_event(
+                        logger,
+                        "warning",
+                        "research_router_llm_failed",
+                        provider=provider.name,
+                        detail=str(error)[:200],
+                    )
+
+        if decision is None:
+            decision = _ResearchRouteDecision(
+                run_flights=True,
+                run_transport=False,
+                run_stays=True,
+                run_web_context=True,
+                preferred_mode="any",
+                reason="Standard flight + stay research.",
+            )
+
+        checkpoints = list(state.get("checkpoints") or [])
+        checkpoints.append(
+            WorkflowCheckpoint(
+                step="routing",
+                label="2. Research Router",
+                status="completed",
+                summary=decision.reason,
+            )
+        )
+        return {
+            "research_plan": decision.model_dump(mode="json"),
+            "checkpoints": checkpoints,
+        }
+
     async def _research_node(self, state: TripAgentState) -> dict:
         request = state["request"]
         edit_req = state.get("edit_request")
@@ -389,33 +552,85 @@ class TripAgentWorkflow:
         settings = get_settings()
         use_osm = bool(settings.duffel_access_token or settings.tavily_api_key)
 
-        if edit_req and edit_req.current_itinerary.flights and edit_req.current_itinerary.stays:
-            flights = edit_req.current_itinerary.flights
-            stays = edit_req.current_itinerary.stays
-            transport_options: list[TransportOption] = []
+        plan = state.get("research_plan") or {
+            "run_flights": True,
+            "run_transport": False,
+            "run_stays": True,
+            "run_web_context": True,
+            "preferred_mode": "any",
+        }
+        run_flights = bool(plan.get("run_flights", True))
+        run_transport = bool(plan.get("run_transport", False))
+        run_stays = bool(plan.get("run_stays", True))
+        run_web_context = bool(plan.get("run_web_context", True))
+        preferred_mode = str(plan.get("preferred_mode") or "any")
+
+        existing_itinerary = edit_req.current_itinerary if edit_req is not None else None
+        existing_has_transport = bool(existing_itinerary and existing_itinerary.transport_options)
+        existing_has_flights = bool(existing_itinerary and existing_itinerary.flights)
+        mode_switched_in_edit = bool(
+            existing_itinerary is not None
+            and (
+                (run_transport and not run_flights and not existing_has_transport)
+                or (run_flights and not run_transport and not existing_has_flights)
+            )
+        )
+
+        if (
+            edit_req is not None
+            and existing_itinerary is not None
+            and not mode_switched_in_edit
+            and (existing_itinerary.flights or existing_itinerary.transport_options)
+            and existing_itinerary.stays
+        ):
+            flights = list(existing_itinerary.flights) if run_flights else []
+            stays = list(existing_itinerary.stays) if run_stays else []
+            transport_options = list(existing_itinerary.transport_options) if run_transport else []
             web_sources: list[QuarantinedSource] = []
             fx_rate, fx_dt, _ = await get_fx_rate("USD", request.currency, cache=self._cache)
         else:
-            flights, web_sources, fx_tuple = await asyncio.gather(
+            async def _no_flights() -> list[FlightOption]:
+                return []
+
+            async def _no_transport() -> list[TransportOption]:
+                return []
+
+            async def _no_web() -> list[QuarantinedSource]:
+                return []
+
+            flights, transport_options, web_sources, fx_tuple = await asyncio.gather(
                 discover_flights(
                     request,
                     budget=budget,
                     duffel_client=self._duffel_client,
                     cache=self._cache,
-                ),
-                discover_web_context(request, budget=budget, cache=self._cache),
+                )
+                if run_flights
+                else _no_flights(),
+                discover_transport(
+                    request,
+                    budget=budget,
+                    preferred_mode=preferred_mode,
+                )
+                if run_transport
+                else _no_transport(),
+                discover_web_context(request, budget=budget, cache=self._cache)
+                if run_web_context
+                else _no_web(),
                 get_fx_rate("USD", request.currency, cache=self._cache),
             )
-            transport_options = []
             fx_rate, fx_dt, _ = fx_tuple
-            stays = await discover_stays(
-                request,
-                budget=budget,
-                cache=self._cache,
-                duffel_client=self._duffel_client,
-                use_osm=use_osm,
-                use_trivago=True,
-            )
+            if run_stays:
+                stays = await discover_stays(
+                    request,
+                    budget=budget,
+                    cache=self._cache,
+                    duffel_client=self._duffel_client,
+                    use_osm=use_osm,
+                    use_trivago=True,
+                )
+            else:
+                stays = []
 
         serialized_sources = [
             {
@@ -429,13 +644,27 @@ class TripAgentWorkflow:
             for src in web_sources
         ]
 
+        summary_parts: list[str] = []
+        if run_flights:
+            summary_parts.append(f"{len(flights)} flight route(s)")
+        elif preferred_mode in {"train", "bus", "car"}:
+            summary_parts.append(f"skipped flights ({preferred_mode} preferred)")
+        else:
+            summary_parts.append("skipped flights")
+        if run_transport:
+            summary_parts.append(f"{len(transport_options)} {preferred_mode if preferred_mode != 'any' else 'ground'} option(s)")
+        if run_stays:
+            summary_parts.append(f"{len(stays)} stay(s)")
+        else:
+            summary_parts.append("skipped stays")
+
         checkpoints = list(state.get("checkpoints") or [])
         checkpoints.append(
             WorkflowCheckpoint(
                 step="research",
-                label="2. Multi-Source Research",
+                label="3. Multi-Source Research",
                 status="completed",
-                summary=f"Discovered {len(flights)} flight routes and {len(stays)} stays.",
+                summary=f"Research complete: {', '.join(summary_parts)}.",
             )
         )
         return {
@@ -1059,12 +1288,19 @@ class TripAgentWorkflow:
                             "meta": (update.get("meta") or meta).model_dump(mode="json"),
                         }
                         return
+                    live_summary = default_summary
+                    if isinstance(update, dict):
+                        cp_list = update.get("checkpoints")
+                        if isinstance(cp_list, list) and cp_list:
+                            last_cp = cp_list[-1]
+                            if hasattr(last_cp, "summary") and last_cp.summary:
+                                live_summary = str(last_cp.summary)
                     yield {
                         "event": "checkpoint",
                         "node": node_name,
                         "label": label,
                         "status": "completed",
-                        "summary": default_summary,
+                        "summary": live_summary,
                     }
 
             snapshot = await self._compiled_graph.aget_state(config)
@@ -1124,13 +1360,17 @@ class TripAgentWorkflow:
             max_tool_calls=settings.max_tool_calls_per_trip,
         )
 
-        flights = current.flights or await discover_flights(
-            request, budget=budget, duffel_client=self._duffel_client, cache=self._cache
-        )
+        flights = current.flights
         stays = current.stays or await discover_stays(request, budget=budget, cache=self._cache)
-        transport_options = current.transport_options or await discover_transport(
-            request, budget=budget
-        )
+        transport_options = current.transport_options
+        if not flights and not transport_options and request.transport_mode in {"train", "bus", "car"}:
+            transport_options = await discover_transport(
+                request, budget=budget, preferred_mode=request.transport_mode
+            )
+        elif not flights and not transport_options and request.transport_mode == "flight":
+            flights = await discover_flights(
+                request, budget=budget, duffel_client=self._duffel_client, cache=self._cache
+            )
 
         existing_booking = current.booking_state
         thread_id = existing_booking.thread_id if existing_booking else None
@@ -1290,9 +1530,11 @@ class TripAgentWorkflow:
         stays = current.stays or await discover_stays(
             payload.trip_request, budget=budget, cache=self._cache
         )
-        transport_options = current.transport_options or await discover_transport(
-            payload.trip_request, budget=budget
-        )
+        transport_options = current.transport_options
+        if not flights and not transport_options and payload.trip_request.transport_mode in {"train", "bus", "car"}:
+            transport_options = await discover_transport(
+                payload.trip_request, budget=budget, preferred_mode=payload.trip_request.transport_mode
+            )
 
         sanitized_payload, pii_redacted, guard_events = guard_booking_approval_request(
             payload,

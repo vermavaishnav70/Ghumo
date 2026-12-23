@@ -51,6 +51,7 @@ const AgenticBookingHub = ({
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   const flights = data?.flights || [];
+  const transportOptions = data?.transport_options || [];
   const stays = data?.stays || [];
   const costBreakdown = data?.cost_breakdown;
   const validationReport = data?.validation_report;
@@ -70,6 +71,10 @@ const AgenticBookingHub = ({
     bookingState?.selected_flight_id ||
     flights.find((f) => f.recommended)?.id ||
     flights[0]?.id;
+  const selectedTransportId =
+    bookingState?.selected_transport_id ||
+    transportOptions.find((t) => t.recommended)?.id ||
+    transportOptions[0]?.id;
   const selectedStayId =
     bookingState?.selected_stay_id ||
     stays.find((s) => s.recommended)?.id ||
@@ -167,7 +172,27 @@ const AgenticBookingHub = ({
     }
   };
 
-  const showFlights = bookingFilter === "all" || bookingFilter === "flights";
+  const availableFilters =
+    transportOptions.length > 0 && flights.length === 0
+      ? [
+          { id: "all", label: "All Options" },
+          { id: "transport", label: "Trains & Ground" },
+          { id: "stays", label: "Stays & Hotels" },
+        ]
+      : transportOptions.length > 0
+        ? [
+            { id: "all", label: "All Options" },
+            { id: "flights", label: "Flights" },
+            { id: "transport", label: "Trains & Ground" },
+            { id: "stays", label: "Stays & Hotels" },
+          ]
+        : BOOKING_FILTERS;
+
+  const showFlights =
+    flights.length > 0 && (bookingFilter === "all" || bookingFilter === "flights");
+  const showTransport =
+    transportOptions.length > 0 &&
+    (bookingFilter === "all" || bookingFilter === "transport");
   const showStays = bookingFilter === "all" || bookingFilter === "stays";
 
   return (
@@ -286,7 +311,7 @@ const AgenticBookingHub = ({
           {WORKSPACE_TABS.map((tab) => {
             const bookingsCount =
               tab.id === "bookings"
-                ? flights.length + stays.length
+                ? flights.length + transportOptions.length + stays.length
                 : 0;
             return (
               <button
@@ -350,7 +375,7 @@ const AgenticBookingHub = ({
       {activeTab === "bookings" ? (
         <div className="agentic-tab-panel" key="tab-bookings">
           <div className="bookings-filter-row">
-            {BOOKING_FILTERS.map((filter) => (
+            {availableFilters.map((filter) => (
               <button
                 key={filter.id}
                 type="button"
@@ -511,6 +536,108 @@ const AgenticBookingHub = ({
                           className="agentic-ext-link"
                         >
                           <span>Inspect on Provider</span>
+                          <ExternalLinkIcon size={13} />
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {showTransport ? (
+            <section className="agentic-section-block">
+              <div className="agentic-section-head">
+                <div className="agentic-section-title-row">
+                  <PinIcon size={18} />
+                  <h2 className="agentic-section-title">Trains &amp; Ground Transport</h2>
+                </div>
+                <p className="agentic-section-sub">
+                  Flights were skipped based on your preference. Compare live schedules and fares on partner sites.
+                </p>
+              </div>
+
+              <div className="agentic-options-list">
+                {transportOptions.map((option) => {
+                  const isSelected = option.id === selectedTransportId;
+                  return (
+                    <div
+                      key={option.id}
+                      className={`agentic-option-card ${isSelected ? "selected" : ""}`}
+                    >
+                      <div className="agentic-option-top">
+                        <div className="agentic-option-badges">
+                          <span className="agentic-fit-pill tabular">
+                            {option.fit_score}% Fit
+                          </span>
+                          <span className="agentic-verify-pill handoff">
+                            <ExternalLinkIcon size={12} />
+                            <span>Partner Handoff</span>
+                          </span>
+                          {isSelected ? (
+                            <span className="agentic-selected-pill">Selected</span>
+                          ) : null}
+                        </div>
+
+                        <div className="agentic-option-price-box">
+                          <div className="agentic-option-total">
+                            {option.estimated_cost > 0
+                              ? formatUsdOption(option.estimated_cost)
+                              : "Live Fare"}
+                          </div>
+                          <div className="agentic-option-unit">{option.duration}</div>
+                        </div>
+                      </div>
+
+                      <div className="agentic-option-main">
+                        <h3 className="agentic-option-title">
+                          {option.mode} · {option.provider}
+                        </h3>
+                        <p className="agentic-option-sub">{option.route_summary}</p>
+                        {option.fit_reason ? (
+                          <p className="agentic-option-reason">{option.fit_reason}</p>
+                        ) : null}
+                      </div>
+
+                      <div className="agentic-option-meta-list">
+                        <div>
+                          <strong>Cancellation:</strong> {option.cancellation_terms}
+                        </div>
+                        <div>
+                          <strong>Source:</strong> {option.source_name}
+                        </div>
+                      </div>
+
+                      <div className="agentic-option-actions">
+                        <button
+                          type="button"
+                          className={`agentic-select-btn ${
+                            isSelected ? "active" : ""
+                          }`}
+                          disabled={updatingOptions || isSelected}
+                          onClick={() =>
+                            onSelectOptions({ selected_transport_id: option.id })
+                          }
+                        >
+                          {isSelected ? (
+                            <>
+                              <CheckIcon size={14} />
+                              <span>Included in Plan</span>
+                            </>
+                          ) : updatingOptions ? (
+                            "Updating..."
+                          ) : (
+                            "Select This Option"
+                          )}
+                        </button>
+                        <a
+                          href={option.booking_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="agentic-ext-link"
+                        >
+                          <span>Check Live Schedules</span>
                           <ExternalLinkIcon size={13} />
                         </a>
                       </div>

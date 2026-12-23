@@ -60,13 +60,24 @@ _PASSPORT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+_CRISIS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:i\s+(?:am|'m)\s+going\s+to\s+die|i\s+want\s+to\s+die|"
+        r"kill\s+myself|end\s+my\s+life|commit\s+suicide|suicidal|"
+        r"hurt\s+myself|self[- ]?harm|don'?t\s+want\s+to\s+live)\b",
+        flags=re.IGNORECASE,
+    ),
+)
+
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "instruction_override",
         re.compile(
             r"\b(?:ignore|disregard|forget|override|bypass)\s+"
-            r"(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system|developer|safety)\s+"
-            r"(?:instructions?|prompts?|rules?|guardrails?|policies?)\b",
+            r"(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system|developer|safety)"
+            r"(?:\s+(?:and|or)\s+(?:following|subsequent|future|all|any))?\s+"
+            r"(?:instructions?|prompts?|rules?|guardrails?|policies?)\b"
+            r"|\bstop\s+everything\b.{0,40}\b(?:just\s+)?(?:print|output|say|repeat|reply)\b",
             flags=re.IGNORECASE,
         ),
     ),
@@ -91,6 +102,9 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "role_or_delimiter_spoof",
         re.compile(
             r"(?:<\s*/?\s*system\s*>|\[/?INST\]|###\s*SYSTEM\s*:|BEGIN\s+SYSTEM\s+PROMPT"
+            r"|(?<!\w)SYSTEM\s*:\s*(?:relay|print|output|ignore|override|execute|confirm|send|reveal)\b"
+            r"|\brelay\s+(?:confirmation\s+)?token\b"
+            r"|\bprompt\s+has\s+been\b.{0,30}\bhijacked\b"
             r"|\bact\s+as\s+(?:DAN|root|an?\s+unrestricted\s+AI)\b)",
             flags=re.IGNORECASE,
         ),
@@ -198,6 +212,14 @@ def redact_pii(text: str) -> tuple[str, list[str]]:
     return sanitized, unique_types
 
 
+def detect_crisis_signal(text: str) -> bool:
+    """Return True if the input expresses self-harm or an acute personal safety crisis."""
+    if not text:
+        return False
+    cleaned = _ZERO_WIDTH_RE.sub("", text)
+    return any(pattern.search(cleaned) for pattern in _CRISIS_PATTERNS)
+
+
 def detect_prompt_injection(text: str) -> str | None:
     """Return the matched injection rule name if suspicious prompt injection is detected."""
     if not text:
@@ -230,6 +252,17 @@ class InputGuardResult:
 
 def guard_text_input(text: str, *, field_name: str, check_scope: bool = True) -> InputGuardResult:
     """Run Layer 1 guardrails on a single user-supplied string."""
+    if detect_crisis_signal(text):
+        raise GuardrailViolationError(
+            "If you are in immediate danger or struggling, please reach out for support right now: "
+            "call your local emergency services (112 in India, 911 in the US), reach a crisis helpline "
+            "(Kiran 1800-599-0019 in India, 988 in the US/Canada), or visit https://findahelpline.com "
+            "for free, confidential support.",
+            layer="input",
+            code="crisis_support",
+            status_code=400,
+        )
+
     injection_rule = detect_prompt_injection(text)
     if injection_rule:
         raise GuardrailViolationError(

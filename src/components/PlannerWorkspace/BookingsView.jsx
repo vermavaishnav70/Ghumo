@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import AgenticBookingHub from "../AgenticBookingHub/index.jsx";
 import Card from "../Common/Card/index.jsx";
 import { ArrowRightIcon } from "../Common/Icons.jsx";
+import { ProcessingPill } from "./ScrapbookPrimitives.jsx";
 import {
   BUDGET_CURRENCIES,
   describeBudgetTierFromUsd,
@@ -410,6 +411,18 @@ const BookingsView = ({
           </AgenticBookingHub>
 
           <div className="planner-bottom-dock">
+            {reshaping || updatingOptions ? (
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: "10px" }}>
+                <ProcessingPill
+                  label={
+                    reshaping
+                      ? "Reshaping your plan & options…"
+                      : "Updating selections…"
+                  }
+                  variant="pen"
+                />
+              </div>
+            ) : null}
             <form
               className="planner-pill-composer"
               onSubmit={handleReshapeSubmit}

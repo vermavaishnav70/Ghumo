@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
+    "eval:promptfoo": "PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_PYTHON=.venv313/bin/python npx --yes promptfoo@latest eval -c backend/evals/promptfoo/promptfooconfig.yaml --no-cache",
     "ecc:plan": "bash .codex/plugins/ecc/tools/plan.sh",
     "ecc:tdd": "bash .codex/plugins/ecc/tools/tdd.sh",
     "ecc:refactor": "bash .codex/plugins/ecc/tools/refactor.sh",

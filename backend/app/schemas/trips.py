@@ -7,8 +7,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TripBudget = Literal["Low", "Medium", "High"]
+TransportMode = Literal["flight", "train", "bus", "car", "any"]
 ValidationStatus = Literal["verified", "partially_verified", "unverified_estimates"]
-CheckpointStep = Literal["planning", "research", "evaluation", "validation", "review", "booking"]
+CheckpointStep = Literal["planning", "routing", "research", "evaluation", "validation", "review", "booking"]
 CheckpointStatus = Literal["completed", "active", "pending", "warning"]
 BookingStatus = Literal[
     "awaiting_approval",
@@ -319,6 +320,7 @@ class TripPlanRequest(BaseModel):
     budget: TripBudget
     budget_amount: int | None = Field(default=None, ge=50, le=500000)
     currency: str = Field(default="USD", min_length=3, max_length=10)
+    transport_mode: TransportMode = "any"
     preferences: list[str] = Field(default_factory=list, max_length=12)
     natural_language_query: str | None = Field(default=None, max_length=2000)
 
@@ -399,13 +401,14 @@ class ExtractedTripSpec(BaseModel):
     itinerary_type: str | None = None
     budget: TripBudget | None = None
     budget_amount: int | None = None
+    transport_mode: TransportMode | None = None
     preferences: list[str] = Field(default_factory=list)
 
 
 class TripIntakeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: str = Field(min_length=2, max_length=2000)
+    prompt: str = Field(min_length=1, max_length=2000)
     current_spec: ExtractedTripSpec | None = None
     answers: dict[str, str | int] = Field(default_factory=dict)
     user_currency: str | None = Field(default=None, max_length=10)
